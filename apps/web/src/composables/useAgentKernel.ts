@@ -42,13 +42,14 @@ import type { FactionDecision } from '@/utils/ai/factionAi'
 import { isRoutineEvent } from '@/utils/eventDescribe'
 
 import { useDiplomacyBus } from '@/composables/useDiplomacyBus'
-import { AI_TELEGRAMS_PER_TURN, LLM_MAX_RETRIES,
-  WORLD_AI_DEADLINE_MS, WORLD_AI_ATTEMPT_TIMEOUT_MS } from '@/data/gameConfig'
+import { AI_TELEGRAMS_PER_TURN, RULE_AI_ENABLED, RULE_AI_MAX_TROOPS_K, RULE_AI_MAX_CITIES,
+  LLM_MAX_RETRIES, WORLD_AI_DEADLINE_MS, WORLD_AI_ATTEMPT_TIMEOUT_MS } from '@/data/gameConfig'
 import type { LlmControlOpts } from '@/composables/useLlmClient'
 import { AiWaitError, aiFailureReason, throwIfAiAborted, withAiAbort } from '@/utils/aiWait'
 import { defaultWorldSettle } from '@/utils/ai/worldAi'
 import { nextTurnDate } from '@/utils/turnDate'
 import { isPendingTurnSnapshot } from '@/utils/saveValidation'
+import { decideRuleMinorFactions } from '@/utils/ruleAi'
 
 // ─── 模块级单例 ───
 const loading = ref(false)
@@ -770,11 +771,18 @@ async function collectWorldDecisions(session: TurnSession): Promise<QueuedOrder[
     ownership: snap.ownership,
     eventLog: [...store.eventLog],
     relations: snap.relations,
+    // 玩家中心升格：纯 AI-AI 事件（规则 AI 引发的局部战争）不把无关势力拉进专属 LLM 池，
+    // 保证规则池长期零 LLM 成本；只有触及玩家的互动才升格获得 LLM 人格。
+    playerCentricEvents: true,
   })
 
   progressText(`related: ${related.length}, unrelated: ${unrelated.length}`)
 
-  // ── P3: 并行 AI ──
+  // ── P3: 决策 ──
+  // 三条决策路径：
+  // 1. related（与玩家互动/外交紧张）→ 各自专属政权 AI（LLM）；
+  // 2. unrelated 中的「规则池」（体量小：兵力 ≤ MAX_TROOPS 且城数 ≤ MAX_CITIES）→ 规则 AI 零成本；
+  // 3. unrelated 中的「大国池」（如 KMT/NEA/SCC 未由玩家扮演时）→ 世界 AI 批量（LLM，保留叙事质量）。
   phase.value = 'ai'
   progressText('政权 AI 决策中…')
   startWaitDeadline(session)
@@ -795,12 +803,28 @@ async function collectWorldDecisions(session: TurnSession): Promise<QueuedOrder[
       result => result.decisionStatus ?? { status: result.orders.length ? 'ok' : 'empty' }) })
   }
 
+  // 规则池分流（确定性零 LLM）
+  let ruleFactions: Owner[] = []
+  let llmMinor: Owner[] = []
   if (unrelated.length > 0) {
-    const ctx = buildMinorContext(unrelated)
-    addTask('batch', `世界批量（${unrelated.length} 家）`, 'batch', unrelated)
-    batchPromises.push(trackedTask(session, 'batch', control => invokeWorldAIBatch(ctx, control),
-      result => result.decisionStatus!))
+    if (RULE_AI_ENABLED) {
+      ruleFactions = unrelated.filter((f) => {
+        const troops = snap.factionTroops[f] ?? 0
+        const cityCount = Object.values(snap.cities).filter((c) => c.owner === f).length
+        return troops <= RULE_AI_MAX_TROOPS_K && cityCount <= RULE_AI_MAX_CITIES
+      })
+      llmMinor = unrelated.filter((f) => !ruleFactions.includes(f))
+    } else {
+      llmMinor = unrelated
+    }
+    if (llmMinor.length > 0) {
+      const ctx = buildMinorContext(llmMinor)
+      addTask('batch', `世界批量（${llmMinor.length} 家）`, 'batch', llmMinor)
+      batchPromises.push(trackedTask(session, 'batch', control => invokeWorldAIBatch(ctx, control),
+        result => result.decisionStatus!))
+    }
   }
+  const ruleDecisions = RULE_AI_ENABLED && ruleFactions.length > 0 ? decideRuleMinorFactions(ruleFactions) : []
 
   // 并行等待：截止/取消后迟到的结果由 withAiAbort 丢弃；世界被替换则整体作废
   aiWaiting.value = true
@@ -856,6 +880,12 @@ async function collectWorldDecisions(session: TurnSession): Promise<QueuedOrder[
       entries.push({ order, context: { authority: 'faction', actor, presentation } })
     }
   }
+  // 规则 AI 指令（确定性、零 LLM；数量已受 RULE_AI_MAX_ORDERS_PER_TURN 收敛）。
+  // 必须带 context.actor：checkLiveOrder 按 actor 校验「只能指挥己方城市」，缺失会错记到玩家头上。
+  for (const d of ruleDecisions) {
+    entries.push({ order: d.order, context: { authority: 'faction', actor: d.faction, presentation } })
+  }
+
   return entries
 }
 

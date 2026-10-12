@@ -58,8 +58,16 @@ export function classifyFactions(opts: {
   eventLog: GameEvent[]
   /** 外交关系表（可选）：处于 war/alliance 的势力无论近期互动都算 related */
   relations?: Record<string, Relation>
+  /**
+   * 仅玩家中心升格（默认 false 保持原行为）。
+   * true 时：只有「事件涉及玩家」的互动才会把势力升格 related；
+   * 纯 AI-AI 事件（次要势力互相开战/占领，如规则 AI 驱动的局部战争）不升格，
+   * 留在 unrelated 由规则 AI 管理——否则规则战争会把无关势力逐个拉进专属 LLM 池，
+   * 与「次要势力零 LLM 成本」的目标相悖。
+   */
+  playerCentricEvents?: boolean
 }): FactionClassification {
-  const { playerFaction, activeFactions, ownership, eventLog, relations = {} } = opts
+  const { playerFaction, activeFactions, ownership, eventLog, relations = {}, playerCentricEvents = false } = opts
 
   // 如未选势力，全部视为 unrelated
   if (!playerFaction) {
@@ -77,7 +85,10 @@ export function classifyFactions(opts: {
   const recent = lastAdvIdx >= 0 ? eventLog.slice(lastAdvIdx + 1) : eventLog
 
   for (const e of recent) {
-    for (const f of extractFactionsFromEvent(e, getOwner)) {
+    const involved = extractFactionsFromEvent(e, getOwner)
+    // 玩家中心模式：纯 AI-AI 事件不升格（见 playerCentricEvents 注释）
+    if (playerCentricEvents && !involved.includes(playerFaction)) continue
+    for (const f of involved) {
       if (f !== playerFaction && f !== Owner.NEUTRAL && activeFactions.includes(f)) {
         related.add(f)
       }

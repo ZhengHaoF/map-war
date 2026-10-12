@@ -49,6 +49,15 @@
           指挥
         </GameButton>
         <GameButton
+          v-if="plannerAllowed || planner.state.active"
+          tooltip="军令：免 AI 手动指挥（点选城池下达，战果回合末结算）"
+          :active="planner.state.active"
+          @click="togglePlanner"
+        >
+          <component :is="ICONS['sword']" :size="16" />
+          军令
+        </GameButton>
+        <GameButton
           tooltip="查看行军路线与可进攻目标"
           :active="campaignVisible || mapCommand.picking.value"
           @click="beginMapCommand('battle')"
@@ -567,6 +576,11 @@
     <DiplomacyPanel :visible="diplomacyVisible" @close="diplomacyVisible = false" />
     <PlayerStatusPanel :visible="overviewVisible" @close="overviewVisible = false" />
     <ChroniclePanel :visible="chronicleVisible" @close="chronicleVisible = false" />
+    <OrderPanel
+      v-if="planner.state.active"
+      :planner="planner"
+      @retreat="onPlannerRetreat"
+    />
     <div class="disclaimer-bar map-ui" @click="disclaimerVisible = true">
       ⚠
       免责声明：本地图数据来源于网络公开数据源，仅供娱乐参考。游戏中的政权划分、边界线等均为虚构设定，不代表任何个人或组织的政治立场，亦不代表对现实世界领土归属的任何主张，不对应、不代表当下世界各国法定领土国界。本人始终坚持遵循以中华人民共和国自然资源部（原国家测绘地理信息局）发布的标准地图。
@@ -697,11 +711,47 @@ import { useAgentKernel } from '@/composables/useAgentKernel'
 import { useMapCommand, isMapCommandShortcut, MAP_COMMAND_CANDIDATE_COLOR, type MapCommandDraft, type MapCommandKind } from '@/composables/useMapCommand'
 import { useGameScheduler } from '@/composables/useGameScheduler'
 import { aiRequestsPending } from '@/composables/useAiChat'
+import { useOrderPlanner } from '@/composables/useOrderPlanner'
+import OrderPanel from '@/components/OrderPanel.vue'
 
 /** 开发构建标志：AI 调试面板仅在 dev 下挂载，不进生产包。 */
 const isDev = import.meta.env.DEV
 
 const { loadGame } = useSaveGame()
+
+// ─── 军令模式（P1 手动指挥通道）───
+// planner 为模块内单例状态机：LeafletMap 负责拾取入口，OrderPanel 渲染草稿与确认
+const planner = useOrderPlanner()
+const agentKernel = useAgentKernel()
+const plannerAllowed = computed(() => {
+  const st = useGameStore()
+  return !!st.currentFaction && !st.gameOver?.ended && !agentKernel.loading.value
+})
+
+function togglePlanner(): void {
+  if (planner.state.active) {
+    planner.setActive(false)
+    return
+  }
+  if (!plannerAllowed.value) {
+    useToast().push({ icon: 'sword', tone: 'neutral', title: '军令', text: '需先选择势力，且不在推演中' })
+    return
+  }
+  planner.setActive(true)
+}
+
+/** OrderPanel「收兵」→ 复用现有撤退裁决流程（LLM 裁定追击损耗，语义与战斗卡片一致） */
+function onPlannerRetreat(b: BattleInfo): void {
+  void requestRetreat(b)
+}
+
+// 退出军令模式时清掉残留的军令高亮
+watch(
+  () => planner.state.active,
+  (v) => {
+    if (!v) clearAllHighlights()
+  },
+)
 
 const ICONS: Record<string, Component> = {
   'stack-2': IconStack2,
@@ -1106,7 +1156,12 @@ const legendItems = computed(() =>
   })),
 )
 
-const contextMenuItems = ref([{ action: 'info', label: '查看信息', icon: 'info-circle' }])
+const contextMenuItems = ref<{ action: string; label: string; danger?: boolean; icon?: string }[]>([
+  { action: 'info', label: '查看信息', icon: 'info-circle' },
+  { action: 'investigate', label: '调查', icon: 'search' },
+  { action: 'declare-war', label: '宣战', icon: 'flag' },
+  { action: 'surprise-attack', label: '奇袭', danger: true, icon: 'bolt' },
+])
 
 const infoRows = computed(() => {
   if (!infoCityData.value) return []
@@ -1438,8 +1493,19 @@ function onContextMenu(e: PointerEvent | MouseEvent): void {
     const gb = result.feature.properties?.gb as string | undefined
     const owner = gb ? useGameStore().ownership[gb] : undefined
     const isFriendly = owner !== undefined && owner === useGameStore().currentFaction
-    const items = [{ action: 'info', label: '查看信息', icon: 'info-circle' }]
-    if (!isFriendly) {
+    const me = useGameStore().currentFaction
+    const items: { action: string; label: string; danger?: boolean; icon?: string }[] = [
+      { action: 'info', label: '查看信息', icon: 'info-circle' },
+    ]
+    if (isFriendly) {
+      // 己方城：下达军令（指挥面板的入口之一）；不再出现「宣战/奇袭」等敌对动作
+      items.push({ action: 'order', label: '下达军令', icon: 'sword' })
+    } else {
+      items.push({ action: 'investigate', label: '调查', icon: 'search' })
+      if (me) {
+        items.push({ action: 'declare-war', label: '宣战', icon: 'flag' })
+        items.push({ action: 'surprise-attack', label: '奇袭', danger: true, icon: 'bolt' })
+      }
       items.push({ action: 'telegram', label: '电报', icon: 'mail' })
     }
     contextMenuItems.value = items
@@ -1502,6 +1568,28 @@ function onMenuAction(action: string): void {
       if (gameIso) useGameStore().openTelegramTo(`country:${gameIso}`)
     }
     diplomacyVisible.value = true
+    closeContextMenu()
+    return
+  }
+
+  if (action === 'order') {
+    // 右键己方城 → 打开军令面板并预选该城为出发地
+    const gb = selectedFeature?.properties?.gb as string | undefined
+    if (gb) {
+      if (!plannerAllowed.value) {
+        useToast().push({ icon: 'sword', tone: 'neutral', title: '军令', text: '需先选择势力，且不在推演中' })
+      } else {
+        planner.setCommand('attack')
+        planner.setActive(true)
+        planner.onCityClick(gb)
+        // 反馈高亮
+        const feat = findCityFeature(gb)
+        if (feat) {
+          clearAllHighlights()
+          highlightFeature(feat, 0x5f7fa6)
+        }
+      }
+    }
     closeContextMenu()
     return
   }
@@ -2098,6 +2186,11 @@ function onKeyDown(e: KeyboardEvent): void {
     if (mapCommand.phase.value !== 'idle' || campaignVisible.value) {
       e.preventDefault()
       cancelMapCommand()
+      return
+    }
+    if (planner.state.active) {
+      // 军令模式：ESC 直接退出（草稿一并清空）
+      planner.setActive(false)
       return
     }
     cameraController.cancel()
@@ -3071,6 +3164,28 @@ function onClick(e: MouseEvent): void {
   if (mapCommand.phase.value === 'reviewing') return
   if (!result) {
     clearAllHighlights()
+    return
+  }
+
+  // 军令模式：点击拾取全部转交军令状态机（选城 / 立目标），不走默认选中逻辑
+  if (planner.state.active) {
+    clearAllHighlights()
+    if (result.layer !== 'china') {
+      useToast().push({ icon: 'sword', tone: 'neutral', title: '军令', text: '请点击城池' })
+      return
+    }
+    const gb = result.feature.properties?.gb as string | undefined
+    if (!gb) {
+      useToast().push({ icon: 'sword', tone: 'neutral', title: '军令', text: '请点击城池' })
+      return
+    }
+    planner.onCityClick(gb)
+    // 选中反馈：出发/操作城 = 青蓝，攻击目标 = 朱砂
+    const st = useGameStore()
+    const c = st.cities[gb]
+    const isOwn = c ? c.owner === st.currentFaction : false
+    const feat = findCityFeature(gb)
+    if (feat) highlightFeature(feat, isOwn ? 0x5f7fa6 : 0xb25144)
     return
   }
 

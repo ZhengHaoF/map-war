@@ -26,6 +26,7 @@ import IconSearch from '~icons/tabler/search'
 import IconFlag from '~icons/tabler/flag'
 import IconBolt from '~icons/tabler/bolt'
 import IconMail from '~icons/tabler/mail'
+import IconSword from '~icons/tabler/sword'
 
 interface MenuItem {
   action: string
@@ -41,6 +42,7 @@ const ICONS: Record<string, Component> = {
   flag: IconFlag,
   bolt: IconBolt,
   mail: IconMail,
+  sword: IconSword,
 }
 
 defineProps<{

@@ -105,4 +105,43 @@ describe('classifyFactions', () => {
     expect(r.unrelated).not.toContain(Owner.JPN)
     expect(r.unrelated.length).toBe(1)
   })
+
+  it('playerCentricEvents：AI-AI 事件不升格（规则战争留在规则层）', () => {
+    // JPN 攻占 CCP 的城：玩家 KMT 未涉入 → 默认（false）升格，playerCentric（true）不升格
+    const events: GameEvent[] = [
+      { type: 'capture', targetGb: '111', actor: Owner.JPN },
+    ]
+    const ownership: Record<string, Owner> = { '111': Owner.CCP }
+    const common = {
+      playerFaction: Owner.KMT,
+      activeFactions: [Owner.KMT, Owner.CCP, Owner.JPN],
+      ownership,
+      eventLog: events,
+    }
+    const legacy = classifyFactions(common)
+    expect(legacy.related).toContain(Owner.JPN)
+    expect(legacy.related).toContain(Owner.CCP)
+
+    const centered = classifyFactions({ ...common, playerCentricEvents: true })
+    expect(centered.related).toEqual([])
+    expect(centered.unrelated).toContain(Owner.JPN)
+    expect(centered.unrelated).toContain(Owner.CCP)
+  })
+
+  it('playerCentricEvents：涉及玩家的事件仍升格', () => {
+    // CCP 攻占玩家的城 → 玩家中心模式也必须升格 CCP（玩家正被打，需专属 AI 关注）
+    const events: GameEvent[] = [
+      { type: 'capture', targetGb: '111', actor: Owner.CCP },
+    ]
+    const ownership: Record<string, Owner> = { '111': Owner.KMT }
+    const r = classifyFactions({
+      playerFaction: Owner.KMT,
+      activeFactions: [Owner.KMT, Owner.CCP, Owner.JPN],
+      ownership,
+      eventLog: events,
+      playerCentricEvents: true,
+    })
+    expect(r.related).toContain(Owner.CCP)
+    expect(r.unrelated).not.toContain(Owner.CCP)
+  })
 })

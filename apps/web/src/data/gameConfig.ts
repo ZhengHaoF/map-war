@@ -201,6 +201,43 @@ export const SETTLE_CONTEXT_MAX_EVENTS = 50
 export const SETTLE_WORLD_TELEGRAM_WINDOW = 8
 
 // ═══════════════════════════════════════════════════════════
+//  三·五、规则 AI（次要势力零 LLM 兜底，2026-09-06 落地）
+// ═══════════════════════════════════════════════════════════
+// 背景：次要势力原本全部交给世界 AI 批量（一次 LLM），在"保守为上"引导 + 无邻接
+// 信息下普遍按兵不动。规则 AI（utils/ruleAi.ts，attackScore 启发式 + 野心扰动）
+// 接管"无关且体量小"的势力，确定性产出指令，零 LLM 成本让世界自己转起来。
+
+/** 规则 AI 总开关。false → 回退原世界 AI 批量 LLM 路径 */
+export const RULE_AI_ENABLED = true
+
+/** 规则池势力总兵力上限（k）。超过的无关势力（如 KMT/NEA/SCC 等大国）仍走世界 AI 批量 LLM */
+export const RULE_AI_MAX_TROOPS_K = 120
+
+/** 规则池势力城数上限 */
+export const RULE_AI_MAX_CITIES = 40
+
+/** 规则池每回合新开战上限。调大 → 世界战争更频繁，但战斗裁决叙事 LLM 调用增多 */
+export const RULE_AI_MAX_NEW_BATTLES_PER_TURN = 1
+
+/** 全局活跃战斗数达到此值时规则池不再开新战（防世界群架 + 裁决成本失控） */
+export const RULE_AI_MAX_ACTIVE_BATTLES = 3
+
+/** 规则池每回合指令总量上限（演出与 eventLog 克制；battle 占 1 条） */
+export const RULE_AI_MAX_ORDERS_PER_TURN = 3
+
+/** 规则 AI 单次征兵上限（k） */
+export const RULE_AI_RECRUIT_CAP_K = 15
+
+/** 规则 AI 单次建设 / 筑防点数 */
+export const RULE_AI_DEVELOP_AMOUNT = 8
+export const RULE_AI_FORTIFY_AMOUNT = 8
+
+/** 规则 AI 内政动作的银库 / 粮仓保留底数（万）。低于此值不征兵/建设/筑防 */
+export const RULE_AI_TREASURY_RESERVE = 15
+export const RULE_AI_GRANARY_RESERVE = 6
+
+
+// ═══════════════════════════════════════════════════════════
 //  四、历史叙事截断
 // ═══════════════════════════════════════════════════════════
 
