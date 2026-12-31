@@ -1061,3 +1061,15 @@ defineExpose({
   }
 }
 </style>
+
+<style>
+/* main.ts 在 DEV 下注入的 RAF 性能读数默认贴在右上角，会压在开场「静音 / 跳过」按钮附近。
+   开场挂载期间（body.intro-active）把它移到左上角并禁用指针事件，退出开场后自动恢复。 */
+body.intro-active output[aria-label='开发性能'] {
+  top: max(12px, env(safe-area-inset-top)) !important;
+  right: auto !important;
+  bottom: auto !important;
+  left: max(12px, env(safe-area-inset-left)) !important;
+  pointer-events: none !important;
+}
+</style>

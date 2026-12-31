@@ -42,16 +42,39 @@ describe('computeBaseBattle', () => {
       atkForce: 1000, defTroops: 1000, atkMorale: 70, defMorale: 70, fort,
     }).defenderLoss
 
-    // 种子锚点：fort=20 与旧线性公式一致（1.2 → 守损 = round(1000×0.08/1.2) = 67）
-    expect(atk(20)).toBe(67)
+    // 种子锚点：fort=20 与旧线性公式一致（1.2 → 守损 = 1000×0.08/1.2 = 66.67 → 0.1k 取整 66.7）
+    expect(atk(20)).toBe(66.7)
     // 终点不变：fort=100 仍是 2.0（守损 40）
     expect(atk(100)).toBe(40)
     // 凹性：低段（20→40）收益大于高段（40→100）
-    const lowSeg = atk(20) - atk(40)   // 67 - 50 = 17
+    const lowSeg = atk(20) - atk(40)   // 66.7 - 50 = 16.7
     const highSeg = atk(40) - atk(100) // 50 - 40 = 10
     expect(lowSeg).toBeGreaterThan(highSeg)
     // fort=0 无工事（1.0）
     expect(atk(0)).toBe(80)
+  })
+
+  it('0.1k 精度：工事 20→60 在守军 ≥4k 时可分辨（P0-2 低兵力量化平台）', () => {
+    // 1k 取整下守军 ≤10k 的 fort 20→60 差异会被量化吞掉（50/60 格零差异）
+    const defLoss = (fort: number) =>
+      computeBaseBattle({
+        atkForce: 5, defTroops: 4, atkMorale: 70, defMorale: 70, fort, terrain: 'PLAIN',
+      }).defenderLoss
+    expect(defLoss(20)).toBe(0.3)
+    expect(defLoss(60)).toBe(0.2)
+    expect(defLoss(60)).toBeLessThan(defLoss(20))
+  })
+
+  it('0.1k 精度：减员落在 0.1k 网格上，不泄漏二进制浮点噪声', () => {
+    const r = computeBaseBattle({
+      atkForce: 60, defTroops: 20, atkMorale: 70, defMorale: 55, fort: 20, terrain: 'PLAIN',
+    })
+    expect(r.attackerLoss).toBe(4.8)
+    expect(r.defenderLoss).toBe(4.6)
+    // 0.1k 网格 ⇔ ×10 后为整数（否则会出现 1.2000000000000002 这类噪声）
+    for (const loss of [r.attackerLoss, r.defenderLoss])
+      expect(Number.isInteger(Math.round(loss * 10))).toBe(true)
+    expect(r.attackerLoss).toBe(Math.round(r.attackerLoss * 10) / 10)
   })
 
   it('地形因子：山地 > 丘陵 > 平原', () => {
@@ -163,6 +186,15 @@ describe('clampFlavor', () => {
     }
     const r = clampFlavor(flavor, base)
     expect(r.events[0].magnitude).toBeLessThanOrEqual(Math.round(100 * BATTLE_RULES.flavor.shockCap))
+  })
+
+  it('shock 封顶与 baseLoss 同为 0.1k 粒度（小数封顶不被整数抬高）', () => {
+    const tiny: BaseResult = { attackerLoss: 1.2, defenderLoss: 0.3, atkMoraleDelta: -1, defMoraleDelta: 0 }
+    const r = clampFlavor({ events: [{ type: 'shock', side: 'attacker', magnitude: 5 }] }, tiny)
+    expect(r.events[0].magnitude).toBe(0.6) // 1.2 × 0.5，而非 Math.round 后的 1
+    expect(r.events[0].magnitude).toBeLessThanOrEqual(tiny.attackerLoss * BATTLE_RULES.flavor.shockCap)
+    const small = clampFlavor({ events: [{ type: 'shock', side: 'defender', magnitude: 5 }] }, tiny)
+    expect(small.events[0].magnitude).toBe(0.2) // 0.3 × 0.5 = 0.15 → 0.1k 取整
   })
 
   it('morale delta 被 clamp 到 [-moraleCap, moraleCap]', () => {

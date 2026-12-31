@@ -93,6 +93,21 @@ describe('buildMinorContext（#5.3 增强）', () => {
     const ctx = buildMinorContext([])
     expect(ctx).toContain('0 个次要势力')
   })
+
+  it('【增强】注入边界可达邻接信息，纯内陆城不输出邻接噪声', () => {
+    const store = useGameStore()
+    store.initWorld()
+    const ctx = buildMinorContext([Owner.MA])
+    expect(ctx).toContain('边界可达（邻接他方）：')
+    // 只有 1 座城且无邻接数据时不输出边界可达行
+    const isolatedCity = Object.values(store.cities).find((c) => c.owner === Owner.MA)
+    expect(isolatedCity).toBeDefined()
+    store.cities = {
+      [isolatedCity!.gb]: { ...isolatedCity!, owner: Owner.MA },
+    }
+    const isolatedCtx = buildMinorContext([Owner.MA])
+    expect(isolatedCtx).not.toContain('边界可达（邻接他方）：')
+  })
 })
 
 describe('buildSettleContext（#5.3 复用 buildEventHistory）', () => {

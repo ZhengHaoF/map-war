@@ -21,6 +21,7 @@ import type { CityState } from '@/stores/game'
 import { Owner, OWNER_LABELS } from '@/data/owners'
 import { adjacentOf } from '@/data/cityAdjacency'
 import { isAllied, isInTruce, type Relation } from './diplomacy'
+import { detectHegemon } from './hegemonBalance'
 import type { GameOrder } from './gameOrders'
 import {
   RULE_AI_RECRUIT_CAP_K,
@@ -35,6 +36,8 @@ import {
   RECRUIT_FOOD_PER_K,
   DEVELOP_SILVER_PER_POINT,
   FORTIFY_SILVER_PER_POINT,
+  RALLY_SILVER_FLAT,
+  RALLY_SILVER_PER_POINT,
 } from '@/data/gameConfig'
 
 /** 势力代码 → 中文名（决策摘要用） */
@@ -131,6 +134,8 @@ export function ruleDecideFaction(faction: Owner): RuleDecision | null {
   // ── ① 求战：邻接他方/中立城中挑 attackScore 最高且兵力满足门槛者 ──
   // 他方城进攻门槛：我方出发城兵力 ≥ 敌城（含外出）× needRatio（野心越高门槛越低）
   const needRatio = Math.max(1.15, 2.4 - aggression * 1.4) // aggression 0.9→1.14→1.15, 0.2→2.12
+  // 反滚雪球：每回合只检一次霸主；对 dominant 霸主的城市进攻门槛略降（围堵压力）
+  const hegemon = detectHegemon(cities)
   let best: { fromGb: string; toGb: string; score: number } | null = null
 
   for (const c of myCities) {
@@ -152,7 +157,11 @@ export function ruleDecideFaction(faction: Owner): RuleDecision | null {
       if (isAllied(relations, faction, t.owner)) continue
       if (isInTruce(relations, faction, t.owner, store.currentDate)) continue
       const enemy = t.troops + t.fieldForce
-      if (c.troops < 4 || c.troops < enemy * needRatio) continue
+      const effectiveNeedRatio =
+        hegemon?.level === 'dominant' && t.owner === hegemon.faction
+          ? Math.max(1.05, needRatio - 0.2)
+          : needRatio
+      if (c.troops < 4 || c.troops < enemy * effectiveNeedRatio) continue
       const score = attackScoreOf(t)
       if (!best || score > best.score) best = { fromGb: c.gb, toGb: t.gb, score }
     }
@@ -191,6 +200,18 @@ export function ruleDecideFaction(faction: Owner): RuleDecision | null {
           order: { order: 'moveTroops', from: donor.gb, to: c.gb, amount },
           reason: `${labelOf(faction)} 调兵增援受威胁的 ${c.gb}`,
         }
+      }
+    }
+    // 无可用增援且士气濒临崩溃时先整军稳士气（士气 ≤35 防崩溃），再落入征兵/筑防兜底
+    if (
+      c.morale <= 35 &&
+      treasury - RULE_AI_TREASURY_RESERVE >= RALLY_SILVER_FLAT + 15 * RALLY_SILVER_PER_POINT
+    ) {
+      return {
+        faction,
+        priority: PRIORITY_GROW,
+        order: { order: 'rally', gb: c.gb, amount: 15 },
+        reason: `${labelOf(faction)} 于 ${c.gb} 整军稳士气（士气 ${c.morale}）御敌`,
       }
     }
     // 次选：直接征兵（需国库/粮仓富余）

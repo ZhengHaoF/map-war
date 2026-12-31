@@ -206,6 +206,9 @@ async function settleRound(active: ActiveBattle[], llmOpts: LlmControlOpts | und
     })
   }
 
+  /** 0.1k 粒度取整：减员与封顶均走 0.1k 网格（见 docs/battle-rounding-experiment.md）。 */
+  const snap01 = (value: number) => Math.round(value * 10) / 10
+
   /** 本地公式：输入取前置检查之后的推演态（与调味请求同一快照）。 */
   const computeBase = (b: ActiveBattle, from: CityState, to: CityState,
     supplyResults: Map<string, boolean>) => {
@@ -360,13 +363,17 @@ async function settleRound(active: ActiveBattle[], llmOpts: LlmControlOpts | und
           else defenderShock += e.magnitude ?? 0
         }
       }
-      const finalAttackerLoss = Math.min(
-        Math.max(BATTLE_MIN_ATTRITION_PER_ROUND, base.attackerLoss + attackerShock),
-        from.fieldForce,
+      const finalAttackerLoss = snap01(
+        Math.min(
+          Math.max(BATTLE_MIN_ATTRITION_PER_ROUND, base.attackerLoss + attackerShock),
+          from.fieldForce,
+        ),
       )
-      const finalDefenderLoss = Math.min(
-        Math.max(BATTLE_MIN_ATTRITION_PER_ROUND, base.defenderLoss + defenderShock),
-        to.troops,
+      const finalDefenderLoss = snap01(
+        Math.min(
+          Math.max(BATTLE_MIN_ATTRITION_PER_ROUND, base.defenderLoss + defenderShock),
+          to.troops,
+        ),
       )
 
       // attack — 兵力损耗

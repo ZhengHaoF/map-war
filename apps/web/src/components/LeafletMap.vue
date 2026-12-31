@@ -62,6 +62,9 @@
         <GameButton :disabled="commandBusy || !useGameStore().currentFaction" :active="mapCommand.phase.value !== 'idle' && mapCommand.draft.value.kind === 'moveTroops'" tooltip="地图选择己方两城 · M" @click="beginMapCommand('moveTroops')">
           <component :is="ICONS['map']" :size="16" />调兵
         </GameButton>
+        <GameButton :disabled="commandBusy || !useGameStore().currentFaction" :active="domesticVisible" tooltip="内政 · 征兵 / 建设 / 筑防 / 整军（无需等待 AI）" @click="openDomestic()">
+          <component :is="ICONS['building-castle']" :size="16" />内政
+        </GameButton>
         <GameButton
           tooltip="咨询战略顾问"
           :active="advisorVisible"
@@ -70,8 +73,13 @@
           <component :is="ICONS['user']" :size="16" />
           顾问
         </GameButton>
-        <GameButton v-if="useGameStore().currentFaction === Owner.SCC" tooltip="西南示范战役 · 目标与进度" :active="objectiveVisible" @click="objectiveVisible = !objectiveVisible">
-          <component :is="ICONS['flag']" :size="16" />战役
+        <GameButton
+          v-if="useGameStore().currentFaction"
+          :tooltip="useGameStore().currentFaction === Owner.SCC ? '西南示范战役与战略目标' : '战略目标 · 进度'"
+          :active="objectiveVisible"
+          @click="objectiveVisible = !objectiveVisible"
+        >
+          <component :is="ICONS['flag']" :size="16" />{{ useGameStore().currentFaction === Owner.SCC ? '战役' : '目标' }}
         </GameButton>
         <GameButton
           tooltip="外交（电报·遣使）"
@@ -93,7 +101,7 @@
           事件日志
         </GameButton>
         <GameButton
-          tooltip="战纪 · 扩张轨迹 / 势力沉浮 / 功业"
+          tooltip="战纪 · 扩张轨迹 / 势力沉浮 / 功业 / 防务 / 时局"
           :active="chronicleVisible"
           @click="chronicleVisible = !chronicleVisible"
         >
@@ -117,7 +125,7 @@
           读取
         </GameButton>
         <div class="switcher-divider"></div>
-        <GameButton @click="testPanelVisible = !testPanelVisible">
+        <GameButton v-if="isDev" @click="testPanelVisible = !testPanelVisible">
           <component :is="ICONS['bug']" :size="16" />
           调试
         </GameButton>
@@ -166,6 +174,7 @@
         <InfoTable v-else-if="infoCountryData" :rows="countryInfoRows" />
       </GameModal>
       <GameModal
+        v-if="isDev"
         class="map-ui"
         :visible="testPanelVisible"
         title="调试"
@@ -563,6 +572,11 @@
       :initial-draft="campaignDraft"
       @close="cancelMapCommand"
     />
+    <DomesticPanel
+      :visible="domesticVisible"
+      :initial-city-gb="domesticCityGb"
+      @close="domesticVisible = false"
+    />
     <AdvisorPanel :visible="advisorVisible" @close="advisorVisible = false" />
     <DiplomacyPanel :visible="diplomacyVisible" @close="diplomacyVisible = false" />
     <PlayerStatusPanel :visible="overviewVisible" @close="overviewVisible = false" />
@@ -622,6 +636,7 @@ import GameModal from '@/components/ui/GameModal.vue'
 import PlayerAiPanel from '@/components/PlayerAiPanel.vue'
 import ScenarioObjectivePanel from '@/components/ScenarioObjectivePanel.vue'
 import CampaignPanel from '@/components/CampaignPanel.vue'
+import DomesticPanel from '@/components/DomesticPanel.vue'
 import MapCommandPicker from '@/components/MapCommandPicker.vue'
 import WorldProgressBanner from '@/components/WorldProgressBanner.vue'
 import {
@@ -903,6 +918,13 @@ const objectiveVisible = ref(false)
 const campaignVisible = ref(false)
 const campaignSourceGb = ref<string | null>(null)
 const campaignDraft = ref<MapCommandDraft | null>(null)
+const domesticVisible = ref(false)
+const domesticCityGb = ref<string | null>(null)
+function openDomestic(gb?: string | null) {
+  if (commandBusy.value || !useGameStore().currentFaction) return
+  domesticCityGb.value = gb ?? infoCityGb.value ?? null
+  domesticVisible.value = true
+}
 const mapCommand = useMapCommand()
 const commandScheduler = useGameScheduler()
 const commandKernel = useAgentKernel()
@@ -1439,7 +1461,9 @@ function onContextMenu(e: PointerEvent | MouseEvent): void {
     const owner = gb ? useGameStore().ownership[gb] : undefined
     const isFriendly = owner !== undefined && owner === useGameStore().currentFaction
     const items = [{ action: 'info', label: '查看信息', icon: 'info-circle' }]
-    if (!isFriendly) {
+    if (isFriendly) {
+      items.push({ action: 'domestic', label: '整备内政', icon: 'building' })
+    } else {
       items.push({ action: 'telegram', label: '电报', icon: 'mail' })
     }
     contextMenuItems.value = items
@@ -1487,6 +1511,13 @@ function copyInfoTitle(): void {
 }
 
 function onMenuAction(action: string): void {
+  if (action === 'domestic') {
+    const gb = selectedFeature?.properties?.gb as string | undefined
+    openDomestic(gb ?? null)
+    closeContextMenu()
+    return
+  }
+
   if (action === 'telegram') {
     if (selectedFeature) {
       const gb = selectedFeature.properties?.gb as string | undefined

@@ -274,8 +274,11 @@ export const CITY_CAP_FORT = 100
 /** 城市规模上限 */
 export const CITY_CAP_LEVEL = 99
 
-/** 每回合战斗最低损耗（k）。确保不出现零伤亡回合 */
-export const BATTLE_MIN_ATTRITION_PER_ROUND = 1
+/**
+ * 每回合战斗最低损耗（k），0.1k 粒度（对齐 FAMINE_MIN_TROOP_LOSS_K），确保不出现零伤亡回合，
+ * 又不会让 1k 下限吞掉工事/小守军的差异（见 docs/battle-rounding-experiment.md）。
+ */
+export const BATTLE_MIN_ATTRITION_PER_ROUND = 0.1
 
 /** 和谈中赔款金额硬上限（万银） */
 export const PEACE_INDEMNITY_CAP = 500

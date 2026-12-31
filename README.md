@@ -5,7 +5,7 @@
 | 目录 | 说明 |
 | --- | --- |
 | `apps/web` | 前端：Vue 3 + Vite + Pinia + Vue Router + PixiJS 8 |
-| `apps/server` | 后端：NestJS + TypeORM + better-sqlite3，DeepSeek AI 代理 |
+| `apps/server` | 后端：NestJS 10 + OpenAI SDK，DeepSeek AI 代理（含认证、限流与预算控制） |
 | `scripts/` | 数据处理脚本（Python） |
 | `docs/` | 项目文档 |
 

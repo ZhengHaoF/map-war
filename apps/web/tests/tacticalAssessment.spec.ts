@@ -137,8 +137,10 @@ describe('one-settlement tactical comparison', () => {
   })
   it('tiny forces respect the settlement cap instead of forecasting negative troops', () => {
     const value = compareBattle({ ...base, atkForce: 0.1, defTroops: 0.2 })
+    // 0.1k 下限：减员不再被整数下限抬到 1k，而是 0.1k 粒度（且永不超过兵力池）
     expect(value.attackerLoss).toBe(0.1)
-    expect(value.defenderLoss).toBe(0.2)
+    expect(value.defenderLoss).toBe(0.1)
+    expect(value.defenderLoss).toBeLessThanOrEqual(0.2)
     expect(value.risk).toBe('high')
   })
   it('an empty defender has no invented attrition forecast', () => {
@@ -159,7 +161,9 @@ describe('guarded previews, budgets and existing fronts', () => {
       before = store.getSnapshot()
     const preview = previewCampaign(yibin, zhaotong, 1)
     expect(preview.ok).toBe(true)
-    expect(assessCampaign(preview)?.risk).toBe('high')
+    // 旧断言为 'high'：1k 下限会把 1k 出兵整轮抹平（attackerRate=1.0）——那是取整假象。
+    // 0.1k 下限下费率语义是“需要权衡”（仍不是相对有利），本条只验证提示存在且预览只读。
+    expect(assessCampaign(preview)?.risk).toBe('consider')
     expect(checkLiveOrder(preview.order).ok).toBe(true)
     expect(store.getSnapshot()).toEqual(before)
   })
@@ -228,8 +232,8 @@ describe('guarded previews, budgets and existing fronts', () => {
     const attackers = store.cities[yibin]!.fieldForce,
       defenders = store.cities[zhaotong]!.troops
     await useGameScheduler().settleActiveBattles()
-    expect(attackers - store.cities[yibin]!.fieldForce).toBe(forecast.attackerLoss)
-    expect(defenders - store.cities[zhaotong]!.troops).toBe(forecast.defenderLoss)
+    expect(attackers - store.cities[yibin]!.fieldForce).toBeCloseTo(forecast.attackerLoss, 10)
+    expect(defenders - store.cities[zhaotong]!.troops).toBeCloseTo(forecast.defenderLoss, 10)
   })
   it('offers a normal retreat at zero points without executing it automatically', async () => {
     await executeOrder({ order: 'battle', from: yibin, to: zhaotong, deployAmount: 6 })

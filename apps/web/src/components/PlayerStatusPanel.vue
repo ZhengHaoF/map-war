@@ -59,6 +59,37 @@
           </ul>
         </section>
 
+        <!-- 战略目标（全势力中期目标，只读实时进度） -->
+        <section v-if="factionGoals" class="psp-section psp-goals" aria-label="战略目标">
+          <h3>
+            <component :is="ICONS.flag" :size="15" /> 战略目标
+            <span class="goal-count">{{ factionGoals.completedCount }}/{{ factionGoals.totalSteps }}</span>
+          </h3>
+          <div class="goal-title">{{ factionGoals.def.title }}</div>
+          <div
+            class="goal-bar"
+            role="progressbar"
+            :aria-valuenow="factionGoals.progressPct"
+            aria-valuemin="0"
+            aria-valuemax="100"
+            :aria-label="`战略目标进度 ${factionGoals.completedCount}/${factionGoals.totalSteps}`"
+          >
+            <div class="goal-bar-fill" :style="{ width: factionGoals.progressPct + '%' }" />
+          </div>
+          <ul class="goal-steps">
+            <li v-for="step in factionGoals.steps" :key="step.id" :class="{ done: step.done }">
+              <span class="goal-mark">{{ step.done ? '✓' : '○' }}</span>
+              <span class="goal-step-body">
+                <span class="goal-step-top">
+                  <strong>{{ step.label }}</strong>
+                  <span class="goal-state">{{ step.done ? '已达成' : '待完成' }}</span>
+                </span>
+                <span class="goal-progress-text">{{ step.progressText }}</span>
+              </span>
+            </li>
+          </ul>
+        </section>
+
         <!-- 府库（经济） -->
         <section class="psp-section">
           <h3><component :is="ICONS.coins" :size="15" /> 府库</h3>
@@ -111,6 +142,13 @@
                 <span v-if="b.turns > 0" class="b-turns">第 {{ b.turns }} 回合</span>
                 <span v-if="!b.active" class="inactive">(已停)</span>
                 <span class="b-trend" :class="battleTrend(b, 'lastTurn').cls">{{ battleTrend(b, 'lastTurn').label }}</span>
+                <span
+                  v-if="badgeOf(b.id)"
+                  class="b-project"
+                  :class="{ 'b-project--warn': badgeOf(b.id)!.warn }"
+                  :title="'静态多轮基础推演，不含增援、整军、突发减员与随机崩溃判定'"
+                  >{{ badgeOf(b.id)!.text }}</span
+                >
               </div>
               <div v-if="b.turns > 0" class="b-body">
                 <span class="b-loss b-loss-atk">攻损 {{ b.totalAttackerLoss }}k</span>
@@ -209,7 +247,9 @@ import { useGameStore } from '@/stores/game'
 import { Owner, OWNER_LABELS, OWNER_COLORS, OWNER_DETAILS } from '@/data/owners'
 import { round1 } from '@/utils/format'
 import { battleTrend, battleForceShare } from '@/utils/battleTrend'
-import type { CityState } from '@/stores/game'
+import { assessActiveBattle } from '@/utils/tacticalAssessment'
+import { evaluateFactionGoals } from '@/utils/factionGoals'
+import type { BattleInfo, CityState } from '@/stores/game'
 import type { Component } from 'vue'
 import GameModal from '@/components/ui/GameModal.vue'
 import EventLogPanel from '@/components/EventLogPanel.vue'
@@ -221,6 +261,7 @@ import IconSword from '~icons/tabler/sword'
 import IconAffiliate from '~icons/tabler/affiliate'
 import IconHistory from '~icons/tabler/history'
 import IconCoins from '~icons/tabler/coins'
+import IconFlag from '~icons/tabler/flag'
 
 defineProps<{ visible: boolean }>()
 defineEmits<{ close: [] }>()
@@ -234,6 +275,7 @@ const ICONS: Record<string, Component> = {
   affiliate: IconAffiliate,
   history: IconHistory,
   coins: IconCoins,
+  flag: IconFlag,
 }
 
 const gameStore = useGameStore()
@@ -252,6 +294,67 @@ const myStats = computed(() => gameStore.myStats)
 const myBattles = computed(() => gameStore.myBattles)
 const military = computed(() => gameStore.myMilitary)
 const diplo = computed(() => gameStore.myDiplomacy)
+/** 中期战略目标进度（只读派生；未择势力/中立/空城表时为 null，整节不渲染） */
+const factionGoals = computed(() =>
+  faction.value
+    ? evaluateFactionGoals(
+        faction.value,
+        gameStore.cities,
+        gameStore.turnCount,
+        gameStore.getTreasury(faction.value),
+      )
+    : null,
+)
+
+/**
+ * 战线静态多轮推演徽章：取最早的一个崩溃/耗尽时间点，僵持时标注推演上限。
+ * 纯展示，不写入任何状态；评估失败（已停战线/城已易主）就不显示。
+ */
+function battleProjectionBadge(b: BattleInfo): { text: string; warn: boolean } | null {
+  const projection = assessActiveBattle(b)?.projection
+  if (!projection || projection.rounds === 0) return null
+  const events: { round: number; text: string; warn: boolean }[] = []
+  if (projection.defenderCollapseRound !== null)
+    events.push({
+      round: projection.defenderCollapseRound,
+      text: `守溃~第${projection.defenderCollapseRound}轮`,
+      warn: false,
+    })
+  if (projection.attackerCollapseRound !== null)
+    events.push({
+      round: projection.attackerCollapseRound,
+      text: `攻溃~第${projection.attackerCollapseRound}轮`,
+      warn: true,
+    })
+  if (projection.defenderZeroRound !== null && projection.defenderZeroRound > 0)
+    events.push({
+      round: projection.defenderZeroRound,
+      text: `守尽~第${projection.defenderZeroRound}轮`,
+      warn: false,
+    })
+  if (projection.attackerZeroRound !== null && projection.attackerZeroRound > 0)
+    events.push({
+      round: projection.attackerZeroRound,
+      text: `攻尽~第${projection.attackerZeroRound}轮`,
+      warn: true,
+    })
+  if (!events.length)
+    return projection.capped ? { text: `僵持>${projection.rounds}轮`, warn: false } : null
+  events.sort((a, b) => a.round - b.round)
+  return events[0]!
+}
+/** 按战线 id 缓存当轮徽章，避免模板内重复推演 */
+const battleProjectionBadges = computed(() => {
+  const map = new Map<string, { text: string; warn: boolean }>()
+  for (const b of myBattles.value) {
+    const badge = battleProjectionBadge(b)
+    if (badge) map.set(b.id, badge)
+  }
+  return map
+})
+function badgeOf(id: string): { text: string; warn: boolean } | undefined {
+  return battleProjectionBadges.value.get(id)
+}
 
 /** 势力色点（hex） */
 function factionDot(f: Owner): string {
@@ -272,8 +375,7 @@ function focusCity(gb: string): void {
 function focusBattle(id: string): void {
   gameStore.requestFocus('battle', id)
 }
-/** 兵力比条：攻方野战 vs 守方驻军 */
-function bForceShare(b: { from: string; to: string }): number {
+/** 兵力比条：攻方野战 vs 守方驻军 */function bForceShare(b: { from: string; to: string }): number {
   const cities = gameStore.cities as unknown as Record<string, CityState>
   const atk = cities[b.from]?.fieldForce ?? 0
   const def = cities[b.to]?.troops ?? 0
@@ -297,7 +399,7 @@ function deltaCls(v: number): string {
 .psp-inner {
   display: flex;
   flex-direction: column;
-  max-height: 70vh;
+  max-height: min(62vh, calc(100dvh - 210px));
   overflow: hidden;
 }
 
@@ -577,6 +679,7 @@ function deltaCls(v: number): string {
 .b-header {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 6px;
 }
 
@@ -600,6 +703,21 @@ function deltaCls(v: number): string {
 .trend-atk { color: var(--cinnabar); }
 .trend-def { color: #6d5a37; }
 .trend-even { color: var(--ink-muted); }
+
+.b-project {
+  font-size: 10px;
+  letter-spacing: 0.5px;
+  padding: 0 4px;
+  border-radius: var(--radius-sm);
+  border: 1px dashed rgba(138, 109, 75, 0.4);
+  color: var(--ink-soft);
+  background: var(--paper-faint);
+  flex-shrink: 0;
+}
+.b-project--warn {
+  color: var(--cinnabar-ink);
+  border-color: rgba(178, 57, 57, 0.45);
+}
 
 .inactive {
   color: var(--ink-muted);
@@ -645,6 +763,99 @@ function deltaCls(v: number): string {
   font-size: 12px;
   text-align: center;
   padding: 10px 0;
+}
+
+/* ── 战略目标（中期进度，羊皮纸细条） ── */
+.goal-count {
+  margin-left: auto;
+  font-size: 11px;
+  letter-spacing: 0.5px;
+  color: var(--ink-soft);
+  font-variant-numeric: tabular-nums;
+}
+.goal-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
+  letter-spacing: 1px;
+  margin-bottom: 6px;
+}
+.goal-bar {
+  height: 6px;
+  border-radius: 3px;
+  overflow: hidden;
+  background: rgba(138, 109, 75, 0.18);
+  border: 1px solid rgba(138, 109, 75, 0.28);
+  margin-bottom: 8px;
+}
+.goal-bar-fill {
+  height: 100%;
+  background: linear-gradient(to right, var(--cinnabar-soft, #c96a4e), var(--cinnabar));
+  transition: width 0.4s ease;
+}
+.goal-steps {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 5px;
+}
+.goal-steps li {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  padding: 5px 7px;
+  border-radius: var(--radius-md);
+  background: var(--paper-faint);
+  border: 1px solid rgba(138, 109, 75, 0.22);
+  font-size: 12px;
+  line-height: 1.55;
+}
+.goal-steps li.done {
+  border-color: rgba(90, 122, 58, 0.4);
+}
+.goal-mark {
+  flex-shrink: 0;
+  width: 16px;
+  text-align: center;
+  font-weight: 700;
+  color: var(--ink-muted);
+}
+.goal-steps li.done .goal-mark {
+  color: #5a7a3a;
+}
+.goal-step-body {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.goal-step-top {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+}
+.goal-step-top strong {
+  color: var(--ink);
+  font-weight: 600;
+}
+.goal-state {
+  flex-shrink: 0;
+  font-size: 10px;
+  color: var(--ink-muted);
+}
+.goal-steps li.done .goal-state {
+  color: #5a7a3a;
+}
+.goal-progress-text {
+  font-size: 11px;
+  color: var(--ink-soft);
+  font-variant-numeric: tabular-nums;
+}
+.goal-steps li.done .goal-progress-text {
+  color: #5a7a3a;
+}
+@media (prefers-reduced-motion: reduce) {
+  .goal-bar-fill { transition: none; }
 }
 
 /* ── 军事力量 ── */

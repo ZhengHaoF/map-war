@@ -11,7 +11,7 @@
 
 // ─── 配置 ───
 
-import { BATTLE as BATTLE_RULES } from '@/data/gameConfig'
+import { BATTLE as BATTLE_RULES, BATTLE_MIN_ATTRITION_PER_ROUND } from '@/data/gameConfig'
 import { FORT_CURVE_SEED } from '@/data/gameConfig'
 
 // 向后兼容：保留 BATTLE_RULES 导出（供给测试/调试脚本）
@@ -60,6 +60,13 @@ function moraleFactor(morale: number): number {
   return Math.min(r.moraleFactorCeil, Math.max(r.moraleFactorFloor, raw))
 }
 
+/**
+ * 0.1k 减员粒度（见 docs/battle-rounding-experiment.md）。
+ * 1k 取整会把小守军的损失量化成必死一轮、并让 fort 20→60 在守军 ≤10k 时完全不可分辨；
+ * 0.1k 取整既保留可分性，又同时抹掉 1.2000000000000002 这类二进制噪声。
+ */
+const roundLoss = (x: number) => Math.round(x * 10) / 10
+
 function moraleDeltaFromLoss(lossRate: number): number {
   const steps = (Math.max(0, lossRate) * 100) / 10
   return -Math.round(steps * BATTLE_RULES.moraleDamagePer10pct)
@@ -87,8 +94,14 @@ export function computeBaseBattle(input: BattleInput): BaseResult {
   const atkLossRate = r.baseRate * terrainF * moraleFactor(input.atkMorale)
   const defLossRate = r.baseRate * ratio / fortF * moraleFactor(input.defMorale)
 
-  const attackerLoss = Math.max(1, Math.round(input.atkForce * atkLossRate))
-  const defenderLoss = Math.max(1, Math.round(input.defTroops * defLossRate))
+  const attackerLoss = Math.max(
+    BATTLE_MIN_ATTRITION_PER_ROUND,
+    roundLoss(input.atkForce * atkLossRate),
+  )
+  const defenderLoss = Math.max(
+    BATTLE_MIN_ATTRITION_PER_ROUND,
+    roundLoss(input.defTroops * defLossRate),
+  )
 
   return {
     attackerLoss,
@@ -142,9 +155,10 @@ export function checkMoraleCollapse(args: {
 
 export function clampFlavor(flavor: FlavorResult, base: BaseResult): FlavorResult {
   const cap = BATTLE_RULES.flavor
+  // 封顶同样走 0.1k 粒度：基础减员是 0.1k 小数，整数封顶会把 shock 上限抬到 base 之上。
   const remaining = {
-    attacker: { shock: Math.round(base.attackerLoss * cap.shockCap), morale: cap.moraleCap },
-    defender: { shock: Math.round(base.defenderLoss * cap.shockCap), morale: cap.moraleCap },
+    attacker: { shock: roundLoss(base.attackerLoss * cap.shockCap), morale: cap.moraleCap },
+    defender: { shock: roundLoss(base.defenderLoss * cap.shockCap), morale: cap.moraleCap },
   }
   const events = (flavor.events ?? [])
     .filter((e) => (e.type === 'shock' || e.type === 'morale') && (e.side === 'attacker' || e.side === 'defender'))
@@ -152,10 +166,10 @@ export function clampFlavor(flavor: FlavorResult, base: BaseResult): FlavorResul
       if (e.type === 'shock') {
         const baseLoss = e.side === 'attacker' ? base.attackerLoss : base.defenderLoss
         const clamped = Math.min(
-          Number.isFinite(e.magnitude) ? Math.max(0, Math.round(e.magnitude!)) : 0,
-          Math.round(baseLoss * cap.shockCap), remaining[e.side].shock,
+          Number.isFinite(e.magnitude) ? Math.max(0, roundLoss(e.magnitude!)) : 0,
+          roundLoss(baseLoss * cap.shockCap), remaining[e.side].shock,
         )
-        remaining[e.side].shock -= clamped
+        remaining[e.side].shock = roundLoss(remaining[e.side].shock - clamped)
         return { ...e, magnitude: clamped }
       }
       const magnitude = Number.isFinite(e.delta) ? Math.min(Math.abs(Math.round(e.delta!)), remaining[e.side].morale) : 0

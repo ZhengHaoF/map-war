@@ -18,6 +18,7 @@ import { buildCampaignContext } from './campaignPreview'
 import { occupationRemaining, OCCUPATION_YIELD_LABEL } from './supply'
 import { buildStrategyContext } from './strategyContext'
 import { buildInitiativeContext } from './factionInitiative'
+import { adjacentOf } from '@/data/cityAdjacency'
 
 import {
   FACTION_AI_HISTORY_MAX,
@@ -196,6 +197,25 @@ export function buildMinorContext(factions: Owner[]): string {
       lines.push(
         `    ${formatCityCompact(gb, full.troops, full.morale, full.terrain, full.cityLevel, full.fort)} 归属${label}`,
       )
+    }
+    // 注入高信号一阶接壤边界（仅边界城，上限 10 条，避免次要势力盲目跨图下令白烧 token）
+    const borderContacts: string[] = []
+    for (const [gb] of factionCities) {
+      const from = store.cities[gb]
+      if (!from) continue
+      for (const adjGb of adjacentOf(gb)) {
+        const target = store.cities[adjGb]
+        if (!target || target.owner === f) continue
+        const targetOwnerLabel = OWNER_LABELS[target.owner] ?? target.owner
+        borderContacts.push(
+          `${from.name}→${target.name}(${targetOwnerLabel}, 驻${target.troops}k, 士气${target.morale})`,
+        )
+        if (borderContacts.length >= 10) break
+      }
+      if (borderContacts.length >= 10) break
+    }
+    if (borderContacts.length > 0) {
+      lines.push(`    边界可达（邻接他方）：${borderContacts.join('；')}`)
     }
     lines.push(buildCampaignContext(f))
     lines.push(buildStrategyContext(f))

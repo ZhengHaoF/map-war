@@ -1182,7 +1182,7 @@ export const useGameStore = defineStore('game', () => {
           }
           cities.value = {
             ...cities.value,
-            [bi.from]: { ...from, troops: nextTroops, fieldForce: nextFieldForce },
+            [bi.from]: { ...from, troops: round1(nextTroops), fieldForce: round1(nextFieldForce) },
           }
         }
 
@@ -1300,8 +1300,8 @@ export const useGameStore = defineStore('game', () => {
       const to = cities.value[e.toGb]!
       cities.value = {
         ...cities.value,
-        [e.fromGb]: { ...from, troops: Math.max(0, from.troops - e.amount) },
-        [e.toGb]: { ...to, troops: to.troops + e.amount },
+        [e.fromGb]: { ...from, troops: Math.max(0, round1(from.troops - e.amount)) },
+        [e.toGb]: { ...to, troops: round1(to.troops + e.amount) },
       }
       return { ok: true }
     }
@@ -1312,8 +1312,8 @@ export const useGameStore = defineStore('game', () => {
         ...cities.value,
         [e.fromGb]: {
           ...from,
-          troops: from.troops - e.amount,
-          fieldForce: from.fieldForce + e.amount,
+          troops: round1(from.troops - e.amount),
+          fieldForce: round1(from.fieldForce + e.amount),
         },
       }
       return { ok: true }
@@ -1326,7 +1326,7 @@ export const useGameStore = defineStore('game', () => {
         const captured: CityState = {
           ...t,
           owner: e.actor,
-          ...(e.resultTroops != null ? { troops: Math.max(0, e.resultTroops) } : {}),
+          ...(e.resultTroops != null ? { troops: Math.max(0, round1(e.resultTroops)) } : {}),
           morale: clamp(t.morale + CAPTURE_MORALE_BONUS, MORALE_MIN, MORALE_MAX),
         }
         if (t.owner !== e.actor) {
@@ -1351,20 +1351,21 @@ export const useGameStore = defineStore('game', () => {
       }
       case 'attack': {
         // 战斗损耗：攻方扣 fieldForce（从来源城），守方扣 troops（目标城）
+        // 0.1k 减员粒度下必须收口浮点：否则 0.8 − 0.2 会向世界态写出 0.6000000000000001。
         const next: Record<string, CityState> = {
           ...cities.value,
-          [e.targetGb]: { ...t, troops: Math.max(0, t.troops - e.defenderLoss) },
+          [e.targetGb]: { ...t, troops: Math.max(0, round1(t.troops - e.defenderLoss)) },
         }
         if (e.fromGb) {
           const from = cities.value[e.fromGb]!
-          next[e.fromGb] = { ...from, fieldForce: Math.max(0, from.fieldForce - e.attackerLoss) }
+          next[e.fromGb] = { ...from, fieldForce: Math.max(0, round1(from.fieldForce - e.attackerLoss)) }
           // 累计战斗统计（battles 为深响应式 ref，原地更新即可）
           const bi = battles.value.find(
             (b) => b.from === e.fromGb && b.to === e.targetGb && b.active,
           )
           if (bi) {
-            bi.totalAttackerLoss += e.attackerLoss
-            bi.totalDefenderLoss += e.defenderLoss
+            bi.totalAttackerLoss = round1(bi.totalAttackerLoss + e.attackerLoss)
+            bi.totalDefenderLoss = round1(bi.totalDefenderLoss + e.defenderLoss)
             bi.lastAttackerLoss = e.attackerLoss
             bi.lastDefenderLoss = e.defenderLoss
             bi.turns++
@@ -1393,7 +1394,7 @@ export const useGameStore = defineStore('game', () => {
       case 'produce': // 生产/征兵
         cities.value = {
           ...cities.value,
-          [e.targetGb]: { ...t, troops: t.troops + e.amount },
+          [e.targetGb]: { ...t, troops: round1(t.troops + e.amount) },
         }
         break
     }

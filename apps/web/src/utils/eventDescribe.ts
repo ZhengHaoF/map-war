@@ -94,8 +94,22 @@ export function describeEvent(e: GameEvent, cities: Record<string, { name: strin
       return aiStatusText(e)
     case 'scenarioStarted':
       return '川军开始西南支点示范战役：夺取昭通、完成整合并连续守住三个完整回合'
-    case 'commandReceipt':
-      return `${fn(e.faction)} ${receiptText(e)}`
+    case 'commandReceipt': {
+      const ORDER_VERB: Record<string, string> = {
+        recruit: '募兵',
+        battle: '进攻',
+        moveTroops: '调兵',
+        deploy: '出兵',
+        develop: '兴业',
+        fortify: '筑防',
+        rally: '整军',
+        stopBattle: '停战',
+      }
+      const humanLabel = e.label
+        .replace(/^(recruit|battle|moveTroops|deploy|develop|fortify|rally|stopBattle)\b/, (m) => ORDER_VERB[m] ?? m)
+        .replace(/\b\d{9}\b/g, (gb) => cn(gb))
+      return `${fn(e.faction)} ${receiptText({ ...e, label: humanLabel })}`
+    }
     case 'actionSpent':
       return `${fn(e.faction)} 消耗回合行动点 ${e.amount} 点`
     case 'actionRefunded':

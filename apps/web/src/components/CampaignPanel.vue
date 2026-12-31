@@ -109,6 +109,9 @@
                 守方士气 {{ tactics.defenderMoraleBefore }} → {{ tactics.defenderMoraleAfter }}。
               </p>
               <p>{{ moraleRuleText() }}</p>
+              <p v-if="projectionLine" class="campaign-projection" :class="{ warning: projectionWarns }">
+                {{ projectionLine }}
+              </p>
               <ul>
                 <li v-for="reason in tactics.reasons" :key="reason">{{ reason }}</li>
               </ul>
@@ -158,9 +161,10 @@
     </div>
     <div class="campaign-confirm">
       <GameButton v-if="store.currentFaction && preview" parchment :disabled="!preview.ok || busy || result?.ok" @click="executePreview">
-        {{ busy ? '执行中…' : result?.ok ? '已执行，请重新选择' : kind === 'battle' ? '确认进攻' : '确认调兵' }}
+        {{ confirmLabel }}
       </GameButton>
-      <GameButton parchment @click="$emit('close')">取消</GameButton>
+      <GameButton v-if="result?.ok" parchment @click="$emit('close')">完成并关闭</GameButton>
+      <GameButton v-else parchment @click="$emit('close')">取消</GameButton>
     </div>
   </GameModal>
 </template>
@@ -173,7 +177,7 @@ import { useGameStore } from '@/stores/game'
 import { useGameScheduler } from '@/composables/useGameScheduler'
 import { useAgentKernel } from '@/composables/useAgentKernel'
 import { Owner, OWNER_LABELS } from '@/data/owners'
-import { SEA_ROUTE_COST_MULTIPLIER } from '@/data/gameConfig'
+import { SEA_ROUTE_COST_MULTIPLIER, BATTLE } from '@/data/gameConfig'
 import { getDisplayName } from '@/data/displayNames'
 import { previewCampaign, getAttackableTargets } from '@/utils/campaignPreview'
 import { occupationRemaining, SUPPLY_PENALTY_LABEL, OCCUPATION_YIELD_LABEL } from '@/utils/supply'
@@ -191,6 +195,7 @@ const targetGb = ref('')
 const amount = ref(1)
 const kind = ref<'battle' | 'moveTroops'>('battle')
 const executing = ref(false)
+const presenting = ref(false)
 const result = ref<{ ok: boolean; text: string } | null>(null)
 const friendlyCities = computed(() =>
   Object.values(store.cities)
@@ -218,6 +223,36 @@ const attackable = computed(() =>
     : [],
 )
 const tactics = computed(() => (preview.value ? assessCampaign(preview.value) : null))
+/** 多轮静态推演的文案：只说明时间线，不承诺崩溃或破城会真的发生。 */
+const projectionLine = computed(() => {
+  const projection = tactics.value?.projection
+  if (!projection) return ''
+  if (projection.rounds === 0)
+    return '静态推演：目标当前无驻军，占领仍由正常系统结算，无需多轮推演。'
+  const parts: string[] = []
+  if (projection.defenderCollapseRound !== null)
+    parts.push(
+      `守方士气预计第 ${projection.defenderCollapseRound} 轮进入崩溃区（≤${BATTLE.collapse.threshold}，概率判定）`,
+    )
+  if (projection.defenderZeroRound !== null && projection.defenderZeroRound > 0)
+    parts.push(`守军兵力预计第 ${projection.defenderZeroRound} 轮耗尽`)
+  if (projection.attackerCollapseRound !== null)
+    parts.push(`攻方士气预计第 ${projection.attackerCollapseRound} 轮进入崩溃区，可能先行撤退`)
+  if (projection.attackerZeroRound !== null && projection.attackerZeroRound > 0)
+    parts.push(`攻方兵力预计第 ${projection.attackerZeroRound} 轮耗尽，久攻不下将成僵局`)
+  if (
+    projection.capped &&
+    projection.defenderCollapseRound === null &&
+    projection.attackerCollapseRound === null
+  )
+    parts.push(`${projection.rounds} 轮内双方士气与兵力均未崩溃或耗尽，仍可能长期对峙`)
+  return `静态推演：${parts.join('；')}。`
+})
+const projectionWarns = computed(
+  () =>
+    tactics.value?.projection?.attackerCollapseRound != null ||
+    tactics.value?.projection?.attackerZeroRound != null,
+)
 const points = computed(() =>
   store.currentFaction ? store.getActionPoints(store.currentFaction) : 0,
 )
@@ -229,6 +264,12 @@ const targetOccupation = computed(() =>
 const busy = computed(
   () => executing.value || scheduler.status.value === 'running' || scheduler.queue.value.length > 0 || kernel.loading.value || aiRequestsPending.value > 0 || store.isReplaying,
 )
+const confirmLabel = computed(() => {
+  if (result.value?.ok) return '已执行，请重新选择'
+  if (presenting.value) return '已下达，播放演出…'
+  if (busy.value) return '执行中…'
+  return kind.value === 'battle' ? '确认进攻' : '确认调兵'
+})
 const cityName = (gb: string) => getDisplayName(gb) || store.cities[gb]?.name || gb
 const ownerLabel = (owner: Owner) => OWNER_LABELS[owner] ?? owner
 const round = (v: number) => Math.round(v)
@@ -256,21 +297,54 @@ watch([targetGb, amount], () => { result.value = null }, { flush: 'sync' })
 async function executePreview() {
   if (!preview.value?.ok || busy.value || result.value?.ok) return
   const order = { ...preview.value.order }
-  executing.value = true
-  result.value = null
-  try {
-    // The scheduler rechecks the latest state before executing; no bypass authority.
-    scheduler.submit([order])
-    await scheduler.advance()
-    const outcome = scheduler.executionResults.value.find(
+  const fromName = cityName(order.from!)
+  const toName = cityName(order.to!)
+  const previewCost = preview.value.silver != null
+    ? `（本次银${preview.value.silver}万、粮${preview.value.food ?? 0}万石）`
+    : ''
+  const findOutcome = () =>
+    scheduler.executionResults.value.find(
       (r) =>
         r.order === order ||
         (r.order.from === order.from && r.order.to === order.to && r.order.order === order.order),
     )
+  executing.value = true
+  result.value = null
+  const beforeLog = store.eventLog.length
+  try {
+    // The scheduler rechecks the latest state before executing; no bypass authority.
+    scheduler.submit([order])
+    const advancing = scheduler.advance()
+    // battle()/arrowFly() are presentation-only and awaited after executeOrder commits the
+    // world state synchronously. Report the honest immediate status and release the panel
+    // instead of leaving it locked on “执行中…” for the whole march animation.
+    if (store.eventLog.length > beforeLog) {
+      result.value = { ok: true, text: `${fromName} → ${toName}：已下达，播放行军演出…${previewCost}` }
+      executing.value = false
+      presenting.value = true
+      void advancing
+        .then(() => {
+          const outcome = findOutcome()
+          if (!result.value?.ok) return
+          result.value = {
+            ok: !!outcome?.ok,
+            text: outcome?.ok
+              ? `${fromName} → ${toName}：已执行${outcome.cost ? `（本次银${outcome.cost.silver}万、粮${outcome.cost.food}万石）` : previewCost}`
+              : `未执行：${outcome?.reason ?? '队列未完成'}`,
+          }
+        })
+        .catch(() => undefined)
+        .finally(() => {
+          presenting.value = false
+        })
+      return
+    }
+    await advancing
+    const outcome = findOutcome()
     result.value = {
       ok: !!outcome?.ok,
       text: outcome?.ok
-        ? `${cityName(order.from!)} → ${cityName(order.to!)}：已执行${outcome.cost ? `（本次银${outcome.cost.silver}万、粮${outcome.cost.food}万石）` : ''}`
+        ? `${fromName} → ${toName}：已执行${outcome.cost ? `（本次银${outcome.cost.silver}万、粮${outcome.cost.food}万石）` : ''}`
         : `未执行：${outcome?.reason ?? '队列未完成'}`,
     }
   } catch {
@@ -363,6 +437,12 @@ input:focus {
 }
 .campaign-tactics p {
   margin: 5px 0;
+}
+.campaign-projection {
+  color: var(--ink-soft);
+}
+.campaign-projection.warning {
+  color: var(--cinnabar);
 }
 .campaign-tactics ul {
   padding-left: 18px;

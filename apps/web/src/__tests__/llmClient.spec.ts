@@ -36,7 +36,7 @@ describe('callLlm', () => {
 
     await expect(
       callLlm({ messages: [{ role: 'user', content: 'hi' }], maxRetries: 2 }),
-    ).rejects.toThrow()
+    ).rejects.toThrow('HTTP 500')
     // 2 次重试 → fetch 调 2 次
     expect(fetch).toHaveBeenCalledTimes(2)
   })
@@ -62,7 +62,7 @@ describe('callLlm', () => {
 
   it('透传 responseFormat / model 参数', async () => {
     const mockRes = { ok: true, status: 200, json: async () => ({ ok: 1 }) }
-    const mockFetch = vi.fn().mockResolvedValue(mockRes as any)
+    const mockFetch = vi.fn<typeof fetch>().mockResolvedValue(mockRes as any)
     vi.stubGlobal('fetch', mockFetch)
 
     await callLlm({
@@ -70,7 +70,7 @@ describe('callLlm', () => {
       model: 'gpt-4',
       responseFormat: { type: 'text' },
     })
-    const body = JSON.parse(mockFetch.mock.calls[0][1].body)
+    const body = JSON.parse(String(mockFetch.mock.calls[0]?.[1]?.body ?? '{}'))
     expect(body.model).toBe('gpt-4')
     expect(body.response_format).toEqual({ type: 'text' })
   })
@@ -160,6 +160,6 @@ describe('invokeAgentDecision', () => {
       } as any),
     )
 
-    await expect(invokeAgentDecision({ systemPrompt: 's', userContext: 'u' })).rejects.toThrow()
+    await expect(invokeAgentDecision({ systemPrompt: 's', userContext: 'u' })).rejects.toThrow('HTTP 500')
   })
 })

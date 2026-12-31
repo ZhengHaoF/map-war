@@ -123,15 +123,15 @@ describe('useGameScheduler / 单胜奖励与 150km 威慑扩散', () => {
     store.cities[toGb] = { ...store.cities[toGb]!, owner: Owner.NEA, morale: M, troops: 100, fort: defFort, terrain: defTerrain }
     store.cities[nearKmtGb] = { ...store.cities[nearKmtGb]!, owner: Owner.KMT, morale: M }
 
-    // 出兵 1k — 被最低减员(1k) 一回合歼灭 → fieldForce 归零 → attackerRouted
-    store.applyEvent({ type: 'deploy', fromGb, amount: 1 })
+    // 出兵 0.1k — 低于最低减员（0.1k）→ 一回合即被歼灭 → fieldForce 归零 → attackerRouted
+    store.applyEvent({ type: 'deploy', fromGb, amount: 0.1 })
 
     // ── 独立推导预期值 ──
     // 用与 scheduler 完全相同的输入调用 computeBaseBattle，避免 magic number
     const dist = distanceBetween(fromGb, toGb)!
     const df = expeditionFactor(dist)
     const base = computeBaseBattle({
-      atkForce: 1,
+      atkForce: 0.1,
       defTroops: 100,
       atkMorale: M,
       defMorale: M,
