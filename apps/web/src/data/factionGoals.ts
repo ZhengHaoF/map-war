@@ -261,10 +261,10 @@ export const FACTION_GOALS: Partial<Record<Owner, FactionGoalDef>> = {
       },
       {
         id: 'ma-hold-gansu-ningxia',
-        label: '联通甘宁',
-        description: '兰州控河西走廊、银川扼宁夏平原，守住其中一处才能连通甘宁青三镇。',
+        label: '争陕新门户',
+        description: '东窥关中西安、西望河西通迪化，夺取其中一处才能把甘宁青化为纵横西北的跳板。',
         kind: 'holdAnyCity',
-        gbs: ['156620100', '156640100'],
+        gbs: ['156610100', '156650100'],
       },
       {
         id: 'ma-total-troops',
@@ -345,10 +345,10 @@ export const FACTION_GOALS: Partial<Record<Owner, FactionGoalDef>> = {
       },
       {
         id: 'yun-hold-zhaotong',
-        label: '守住昭通',
-        description: '昭通扼金沙江北门，是云南对川军的第一道屏障，也是川滇角力之地。',
-        kind: 'holdCity',
-        gb: '156530600',
+        label: '北图宜宾贵阳',
+        description: '昭通仅是前哨，北渡金沙江夺取宜宾或东进贵阳，方能为滇军争出西南战略纵深。',
+        kind: 'holdAnyCity',
+        gbs: ['156511500', '156520100'],
       },
       {
         id: 'yun-supplied-cities',

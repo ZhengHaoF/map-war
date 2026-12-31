@@ -133,6 +133,19 @@ describe('computeBaseBattle', () => {
     expect(r.defenderLoss).toBeLessThanOrEqual(1000)
   })
 
+  it('工事庇护守方士气：fort 越高 defMoraleDelta 损失越小，fort=0 不变', () => {
+    const base = { atkForce: 30000, defTroops: 6000, atkMorale: 70, defMorale: 70, terrain: 'plain' }
+    const f0 = computeBaseBattle({ ...base, fort: 0 })
+    const f20 = computeBaseBattle({ ...base, fort: 20 })
+    const f100 = computeBaseBattle({ ...base, fort: 100 })
+    // fort=0 时 fortF=1.0，士气损失与旧公式严格一致
+    expect(f0.defMoraleDelta).toBe(-7)
+    expect(f20.defMoraleDelta).toBeGreaterThan(f0.defMoraleDelta)
+    expect(f100.defMoraleDelta).toBeGreaterThan(f20.defMoraleDelta)
+    // 只动守方士气：攻方士气 delta 不受工事影响
+    expect(f100.atkMoraleDelta).toBe(f0.atkMoraleDelta)
+  })
+
   it('士气变化 delta 与 lossRate 成正比', () => {
     const r = computeBaseBattle({ atkForce: 100, defTroops: 100, atkMorale: 70, defMorale: 70, fort: 0 })
     expect(r.atkMoraleDelta).toBeLessThanOrEqual(0)

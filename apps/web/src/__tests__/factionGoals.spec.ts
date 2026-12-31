@@ -128,6 +128,7 @@ describe('evaluateFactionGoals', () => {
       expect(result.progressPct).toBeGreaterThanOrEqual(0)
       expect(result.progressPct).toBeLessThanOrEqual(100)
       expect(result.completedCount).toBe(result.steps.filter((s) => s.done).length)
+      expect(result.completedCount).toBeLessThanOrEqual(1)
       expect(result.completed).toBe(result.completedCount === result.totalSteps)
       for (const step of result.steps) {
         expect(step.progressText.length).toBeGreaterThan(0)

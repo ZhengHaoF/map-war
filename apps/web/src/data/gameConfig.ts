@@ -166,8 +166,8 @@ export const BATTLE_TREND_THRESHOLD = 1.2
 /** 攻方胜利：攻方来源城士气提振。调大 → 远征胜利连胜势头更强 */
 export const BATTLE_VICTORY_MORALE_ATTACKER = 10
 
-/** 守方胜利：守方城士气提振。调大 → 守城大捷防守更稳定 */
-export const BATTLE_VICTORY_MORALE_DEFENDER = 5
+/** 守方胜利：守方城士气提振。调大 → 守城大捷防守更稳定（降自 5→2，防止 1k 守军靠反复击溃攻方无限回士气） */
+export const BATTLE_VICTORY_MORALE_DEFENDER = 2
 
 /** 攻方溃败：攻方来源城士气惩罚。调大（更负）→ 溃败代价更沉重 */
 export const BATTLE_DEFEAT_MORALE_ATTACKER = -10

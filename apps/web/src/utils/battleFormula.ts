@@ -107,7 +107,11 @@ export function computeBaseBattle(input: BattleInput): BaseResult {
     attackerLoss,
     defenderLoss,
     atkMoraleDelta: moraleDeltaFromLoss(attackerLoss / Math.max(input.atkForce, 1)),
-    defMoraleDelta: moraleDeltaFromLoss(defenderLoss / Math.max(input.defTroops, 1)),
+    // 工事同样庇护守方士气：以同一 fortF 缩放守方士气损失（fort=0 时 1.0 严格不变，
+    // fort=20 减伤约 17%、fort=100 约 50%），不改减员与攻方士气公式。
+    defMoraleDelta: moraleDeltaFromLoss(
+      (defenderLoss / Math.max(input.defTroops, 1)) / fortF,
+    ),
   }
 }
 

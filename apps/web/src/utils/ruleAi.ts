@@ -123,57 +123,61 @@ export function ruleDecideFaction(faction: Owner): RuleDecision | null {
   const relations = store.relations as Record<string, Relation>
   const myCities = Object.values(cities).filter((c) => c.owner === faction)
   if (!myCities.length) return null
-  if (isInActiveBattle(faction)) return null
 
   const aggression = aggressionOf(faction)
   const totalTroops = myCities.reduce((s, c) => s + c.troops + c.fieldForce, 0)
   const avgTroops = totalTroops / myCities.length
   const treasury = store.getTreasury(faction)
   const granary = store.getGranary(faction)
+  const inBattle = isInActiveBattle(faction)
+  // 欠饷破产时停止开战与烧银内政，避免僵尸势力不断提交注定被拒的指令
+  if (treasury < 0) return null
 
-  // ── ① 求战：邻接他方/中立城中挑 attackScore 最高且兵力满足门槛者 ──
-  // 他方城进攻门槛：我方出发城兵力 ≥ 敌城（含外出）× needRatio（野心越高门槛越低）
-  const needRatio = Math.max(1.15, 2.4 - aggression * 1.4) // aggression 0.9→1.14→1.15, 0.2→2.12
-  // 反滚雪球：每回合只检一次霸主；对 dominant 霸主的城市进攻门槛略降（围堵压力）
-  const hegemon = detectHegemon(cities)
-  let best: { fromGb: string; toGb: string; score: number } | null = null
+  // ── ① 求战：交战中不再另开新战线（但仍可走 ② 增援/整军/筑防）──
+  if (!inBattle) {
+    // 他方城进攻门槛：我方出发城兵力 ≥ 敌城（含外出）× needRatio（野心越高门槛越低）
+    const needRatio = Math.max(1.15, 2.4 - aggression * 1.4) // aggression 0.9→1.14→1.15, 0.2→2.12
+    // 反滚雪球：每回合只检一次霸主；对 dominant 霸主的城市进攻门槛略降（围堵压力）
+    const hegemon = detectHegemon(cities)
+    let best: { fromGb: string; toGb: string; score: number } | null = null
 
-  for (const c of myCities) {
-    for (const adjGb of adjacentOf(c.gb)) {
-      const t = cities[adjGb]
-      if (!t || t.owner === faction) continue
-      // 无人空城（无守军且低等级）不作为目标：避免规则 AI 极速扫平无主区
-      if (t.troops <= 0 && t.cityLevel <= 2) continue
+    for (const c of myCities) {
+      for (const adjGb of adjacentOf(c.gb)) {
+        const t = cities[adjGb]
+        if (!t || t.owner === faction) continue
+        // 无人空城（无守军且低等级）不作为目标：避免规则 AI 极速扫平无主区
+        if (t.troops <= 0 && t.cityLevel <= 2) continue
 
-      if (t.owner === Owner.NEUTRAL) {
-        // 中立城：低风险蚕食，门槛 = 有兵且略高于守军即可
-        if (c.troops < 4 || c.troops < t.troops + 2) continue
+        if (t.owner === Owner.NEUTRAL) {
+          // 中立城：低风险蚕食，门槛 = 有兵且略高于守军即可
+          if (c.troops < 4 || c.troops < t.troops + 2) continue
+          const score = attackScoreOf(t)
+          if (!best || score > best.score) best = { fromGb: c.gb, toGb: t.gb, score }
+          continue
+        }
+
+        // 他方城：同盟 / 停战冷却中不打
+        if (isAllied(relations, faction, t.owner)) continue
+        if (isInTruce(relations, faction, t.owner, store.currentDate)) continue
+        const enemy = t.troops + t.fieldForce
+        const effectiveNeedRatio =
+          hegemon?.level === 'dominant' && t.owner === hegemon.faction
+            ? Math.max(1.05, needRatio - 0.2)
+            : needRatio
+        if (c.troops < 4 || c.troops < enemy * effectiveNeedRatio) continue
         const score = attackScoreOf(t)
         if (!best || score > best.score) best = { fromGb: c.gb, toGb: t.gb, score }
-        continue
       }
-
-      // 他方城：同盟 / 停战冷却中不打
-      if (isAllied(relations, faction, t.owner)) continue
-      if (isInTruce(relations, faction, t.owner, store.currentDate)) continue
-      const enemy = t.troops + t.fieldForce
-      const effectiveNeedRatio =
-        hegemon?.level === 'dominant' && t.owner === hegemon.faction
-          ? Math.max(1.05, needRatio - 0.2)
-          : needRatio
-      if (c.troops < 4 || c.troops < enemy * effectiveNeedRatio) continue
-      const score = attackScoreOf(t)
-      if (!best || score > best.score) best = { fromGb: c.gb, toGb: t.gb, score }
     }
-  }
 
-  if (best) {
-    return {
-      faction,
-      priority: PRIORITY_BATTLE,
-      order: { order: 'battle', from: best.fromGb, to: best.toGb },
-      score: best.score,
-      reason: `${labelOf(faction)} 试探进攻 ${best.toGb}（score=${best.score}，野心 ${aggression.toFixed(2)}）`,
+    if (best) {
+      return {
+        faction,
+        priority: PRIORITY_BATTLE,
+        order: { order: 'battle', from: best.fromGb, to: best.toGb },
+        score: best.score,
+        reason: `${labelOf(faction)} 试探进攻 ${best.toGb}（score=${best.score}，野心 ${aggression.toFixed(2)}）`,
+      }
     }
   }
 
@@ -237,7 +241,8 @@ export function ruleDecideFaction(faction: Owner): RuleDecision | null {
     return null
   }
 
-  // ── ③ 成长：国库富余时补最弱城 / 发展工业（长期养兵蓄势）──
+  // ── ③ 成长：仅和平态执行，避免交战势力分散资源 ──
+  if (inBattle) return null
   if (treasury - RULE_AI_TREASURY_RESERVE >= 3 * RECRUIT_SILVER_PER_K) {
     const weakest = myCities
       .filter((c) => c.troops < avgTroops * 0.7 && c.troops < RULE_AI_RECRUIT_CAP_K)

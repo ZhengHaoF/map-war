@@ -161,9 +161,9 @@ describe('guarded previews, budgets and existing fronts', () => {
       before = store.getSnapshot()
     const preview = previewCampaign(yibin, zhaotong, 1)
     expect(preview.ok).toBe(true)
-    // 旧断言为 'high'：1k 下限会把 1k 出兵整轮抹平（attackerRate=1.0）——那是取整假象。
-    // 0.1k 下限下费率语义是“需要权衡”（仍不是相对有利），本条只验证提示存在且预览只读。
-    expect(assessCampaign(preview)?.risk).toBe('consider')
+    // 多轮推演显示攻方会先于守方崩溃或耗尽兵力时，风险升级为“风险较高”；
+    // 本条只验证提示存在且预览只读，不因预览风向改变而消耗资源。
+    expect(assessCampaign(preview)?.risk).toBe('high')
     expect(checkLiveOrder(preview.order).ok).toBe(true)
     expect(store.getSnapshot()).toEqual(before)
   })
@@ -218,7 +218,8 @@ describe('guarded previews, budgets and existing fronts', () => {
     store.applyEvent({ type: 'produce', targetGb: source.gb, amount: 80 - source.troops })
     const intent = buildFactionInitiative(Owner.YUN)
     expect(intent).toMatchObject({ kind: 'assemble', targetGb: zhaotong })
-    expect(intent.reason).toContain('需要权衡')
+    // 兵力优势仍可能在多轮推演中先耗尽士气：攻方先崩溃时风险提示为“风险较高”。
+    expect(intent.reason).toContain('风险较高')
     expect(intent.examples.every(o => o.order !== 'battle')).toBe(true)
   })
   it('active forecast matches the next no-flavor settlement and does not charge sunk march costs', async () => {

@@ -159,8 +159,21 @@ export function compareBattle(
   if (!empty && defenderRate <= attackerRate)
     reasons.push('基础比例消耗并未明显有利于攻方，城防与地形可能拖长战线')
   if (empty) reasons.push('目标当前无驻军，占领仍由正常系统结算')
+  const projection = projectBattleTimeline(input)
+  const attackerCollapsesFirst =
+    !empty &&
+    projection.attackerCollapseRound !== null &&
+    (projection.defenderCollapseRound === null ||
+      projection.attackerCollapseRound < projection.defenderCollapseRound) &&
+    (projection.defenderZeroRound === null ||
+      projection.attackerCollapseRound <= projection.defenderZeroRound)
+  if (attackerCollapsesFirst) {
+    reasons.push(
+      `静态推演：攻方预计第${projection.attackerCollapseRound}轮先于守方进入崩溃区间，易遭反制溃败`,
+    )
+  }
   const risk =
-    collapse || attackerRate >= 0.25
+    collapse || attackerRate >= 0.25 || attackerCollapsesFirst
       ? 'high'
       : input.remainingGarrison < 2 ||
           !input.supplied ||
@@ -176,7 +189,7 @@ export function compareBattle(
   return {
     risk,
     label: risk === 'high' ? '风险较高' : risk === 'consider' ? '需要权衡' : '相对有利',
-    projection: projectBattleTimeline(input),
+    projection,
     attackerLoss,
     defenderLoss,
     attackerMoraleBefore: input.atkMorale,
