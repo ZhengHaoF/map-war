@@ -90,3 +90,81 @@ describe('GameModal 可拖拽面板视口钳位', () => {
     negative.unmount()
   })
 })
+
+function pressEscape(init: KeyboardEventInit = {}): KeyboardEvent {
+  const event = new KeyboardEvent('keydown', {
+    key: 'Escape',
+    cancelable: true,
+    ...init,
+  })
+  window.dispatchEvent(event)
+  return event
+}
+
+describe('GameModal Escape 逐层关窗栈', () => {
+  it('单个可见可关闭弹窗按 Escape 发出 close', () => {
+    const wrapper = mountModal({ title: '单窗', zIndex: 2000 })
+    const event = pressEscape()
+    expect(event.defaultPrevented).toBe(true)
+    expect(wrapper.emitted('close')).toHaveLength(1)
+    wrapper.unmount()
+  })
+
+  it('双弹窗叠放时按 Escape 仅关闭 z-index 更高者', async () => {
+    const lower = mountModal({ title: '下层', zIndex: 2000 })
+    const upper = mountModal({ title: '上层', zIndex: 2500 })
+
+    pressEscape()
+    expect(upper.emitted('close')).toHaveLength(1)
+    expect(lower.emitted('close')).toBeUndefined()
+
+    await upper.setProps({ visible: false })
+    pressEscape()
+    expect(lower.emitted('close')).toHaveLength(1)
+
+    upper.unmount()
+    lower.unmount()
+  })
+
+  it('closable: false 的弹窗不会被 Escape 关闭', () => {
+    const locked = mountModal({ title: '锁定', zIndex: 3000, closable: false })
+    pressEscape()
+    expect(locked.emitted('close')).toBeUndefined()
+    locked.unmount()
+  })
+
+  it('已 defaultPrevented 的 Escape 主动让位（兼容 mapCommand）', () => {
+    const wrapper = mountModal({ title: '让位', zIndex: 2000 })
+    const event = new KeyboardEvent('keydown', { key: 'Escape', cancelable: true })
+    event.preventDefault()
+    window.dispatchEvent(event)
+    expect(wrapper.emitted('close')).toBeUndefined()
+    wrapper.unmount()
+  })
+
+  it('焦点在输入框或文本域时 Escape 不关闭弹窗', () => {
+    const wrapper = mountModal({ title: '输入', zIndex: 2000 })
+    const input = document.createElement('input')
+    document.body.appendChild(input)
+    input.focus()
+    pressEscape()
+    expect(wrapper.emitted('close')).toBeUndefined()
+    input.remove()
+
+    const textarea = document.createElement('textarea')
+    document.body.appendChild(textarea)
+    textarea.focus()
+    pressEscape()
+    expect(wrapper.emitted('close')).toBeUndefined()
+    textarea.remove()
+
+    wrapper.unmount()
+  })
+
+  it('卸载最后一个弹窗后清理监听不报错且不遗留回调', () => {
+    const wrapper = mountModal({ title: '清理', zIndex: 2000 })
+    wrapper.unmount()
+    const event = pressEscape()
+    expect(event.defaultPrevented).toBe(false)
+  })
+})

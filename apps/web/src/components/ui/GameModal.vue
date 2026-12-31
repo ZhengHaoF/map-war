@@ -33,6 +33,71 @@
   </Teleport>
 </template>
 
+<script lang="ts">
+interface EscapeModalEntry {
+  /** 生效层级：draggable 面板取托管 z-index，其余取 show 用的显式 zIndex（默认 3000） */
+  getZ: () => number
+  close: () => void
+  isEligible: () => boolean
+  seq: number
+}
+
+// 模块级共享 Escape 栈：不论挂载多少个 GameModal，window 上只挂一个 keydown 监听。
+// - 注册表空（最后一个弹窗关闭/卸载）时立刻摘除监听，不留回调。
+// - 谁参与 Esc 由 isEligible() 实时判定（visible && closable），
+//   顺序按 getZ() 取最大，同层级按 seq（最近打开/置顶）决胜。
+// - LeafletMap.vue 的 onKeyDown 在 mapCommand 进行中或 campaignVisible 时会
+//   e.preventDefault()（取消地图指令 / 行军面板），EpicIntro.vue 也以捕获阶段吞掉 Esc。
+//   因此这里检测到 defaultPrevented 即主动让位，两套 Escape 语义互不干扰。
+const escapeStack = new Set<EscapeModalEntry>()
+let escapeSeq = 0
+let escapeListenerAttached = false
+
+// 焦点落在可编辑控件里时 Esc 属于控件自身（清空/取消输入），弹窗不抢
+function isEditableFocus(target: Element | null): boolean {
+  if (!target) return false
+  const tag = target.tagName
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true
+  return (target as HTMLElement).isContentEditable === true
+}
+
+function onGlobalEscapeKeydown(e: KeyboardEvent): void {
+  if (e.key !== 'Escape' || e.defaultPrevented || e.isComposing) return
+  if (isEditableFocus(document.activeElement)) return
+  let top: EscapeModalEntry | null = null
+  let topZ = Number.NEGATIVE_INFINITY
+  for (const entry of escapeStack) {
+    if (!entry.isEligible()) continue
+    const z = entry.getZ()
+    if (!top || z > topZ || (z === topZ && entry.seq > top.seq)) {
+      top = entry
+      topZ = z
+    }
+  }
+  if (!top) return
+  // 只由这一个最上层实例接管：阻止默认行为后仅通知它自己关闭
+  e.preventDefault()
+  top.close()
+}
+
+function registerEscapeEntry(entry: EscapeModalEntry): void {
+  entry.seq = ++escapeSeq
+  escapeStack.add(entry)
+  if (!escapeListenerAttached) {
+    window.addEventListener('keydown', onGlobalEscapeKeydown)
+    escapeListenerAttached = true
+  }
+}
+
+function unregisterEscapeEntry(entry: EscapeModalEntry): void {
+  escapeStack.delete(entry)
+  if (escapeStack.size === 0 && escapeListenerAttached) {
+    window.removeEventListener('keydown', onGlobalEscapeKeydown)
+    escapeListenerAttached = false
+  }
+}
+</script>
+
 <script setup lang="ts">
 import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
 import { useZIndex } from '@/composables/useZIndex'
@@ -71,7 +136,7 @@ const emit = defineEmits<{
 
 // 层级管理：draggable 面板自动获取递增 z-index，支持点击置顶
 // draggable 面板忽略外部传入的 zIndex，强制走 counter 递增，确保新面板始终高于旧面板
-const { zIndex: managedZ, bringToFront, offsetX, offsetY } = useZIndex(
+const { zIndex: managedZ, bringToFront: raiseZ, offsetX, offsetY } = useZIndex(
   props.draggable ? undefined : props.zIndex,
 )
 
@@ -99,13 +164,39 @@ function onResize(): void {
   posX.value = clamped.x
   posY.value = clamped.y
 }
-onMounted(() => window.addEventListener('resize', onResize))
+const escapeEntry: EscapeModalEntry = {
+  getZ: () => (props.draggable ? managedZ.value : (props.zIndex ?? 3000)),
+  close: () => emit('close'),
+  isEligible: () => props.visible === true && props.closable !== false,
+  seq: 0,
+}
+
+/** 打开 / 置顶：刷新 seq（同级按最近序决胜）并确保入栈 */
+function syncEscapeEntry(): void {
+  registerEscapeEntry(escapeEntry)
+}
+
+function bringToFront(): void {
+  raiseZ()
+  syncEscapeEntry()
+}
+
+onMounted(() => {
+  window.addEventListener('resize', onResize)
+  // 初始即 visible 的实例：watch 不会为初始值触发，需在挂载时入栈
+  if (props.visible) syncEscapeEntry()
+})
 
 // 面板打开时重新获取最高 z-index，确保新打开的面板始终覆盖在旧面板上方
 watch(
   () => props.visible,
   (v) => {
-    if (v && props.draggable) {
+    if (!v) {
+      unregisterEscapeEntry(escapeEntry)
+      return
+    }
+    syncEscapeEntry()
+    if (props.draggable) {
       bringToFront()
       const clamped = clampPosition(posX.value, posY.value)
       posX.value = clamped.x
@@ -184,6 +275,7 @@ function cleanDragListeners(): void {
 onUnmounted(() => {
   cleanDragListeners()
   window.removeEventListener('resize', onResize)
+  unregisterEscapeEntry(escapeEntry)
 })
 
 function onCloseClick(): void {
