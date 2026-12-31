@@ -130,8 +130,23 @@ export function ruleDecideFaction(faction: Owner): RuleDecision | null {
   const treasury = store.getTreasury(faction)
   const granary = store.getGranary(faction)
   const inBattle = isInActiveBattle(faction)
-  // 欠饷破产时停止开战与烧银内政，避免僵尸势力不断提交注定被拒的指令
-  if (treasury < 0) return null
+  // 欠饷破产时停止开战与烧银内政，避免僵尸势力不断提交注定被拒的指令；
+  // 但若本方正在进攻（attacker），先止损撤退：持续战斗会继续烧行军/战斗
+  // 士气，不撤退则 0 士气反复流血（E2 uncapped 审计 SHX/JPN）。守方不在此
+  // 下退令——checkLiveOrder 只允许 attacker 撤回本方战斗、且 reason 必须为
+  // 'retreat'，故无进攻战线时仍返回 null（不发无力支付的 battle/内政指令）。
+  if (treasury < 0) {
+    const front = store.battles.find((b) => b.active && b.attacker === faction)
+    if (!front) return null
+    return {
+      faction,
+      priority: PRIORITY_REINFORCE,
+      // GameOrder 字段为 id（非 battleId）；reason 必须是 'retreat' 才通过
+      // checkLiveOrder，中文说明放在 RuleDecision.reason 与 order.text。
+      order: { order: 'stopBattle', id: front.id, reason: 'retreat', text: '国库欠饷，止损撤退' },
+      reason: `${labelOf(faction)} 国库欠饷（${treasury}），止损撤退 ${front.id}`,
+    }
+  }
 
   // ── ① 求战：交战中不再另开新战线（但仍可走 ② 增援/整军/筑防）──
   if (!inBattle) {

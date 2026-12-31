@@ -14,6 +14,7 @@ import {
 } from '../utils/ruleAi'
 import { adjacentOf } from '../data/cityAdjacency'
 import { Owner } from '../data/owners'
+import { checkLiveOrder } from '../utils/gameplayRules'
 
 beforeEach(() => {
   setActivePinia(createPinia())
@@ -23,6 +24,14 @@ function initWorld() {
   const store = useGameStore()
   store.initWorld()
   return store
+}
+
+/** 连续扣银直至国库为负（欠饷），返回时断言已 < 0 */
+function makeInsolvent(store: ReturnType<typeof useGameStore>, faction: Owner) {
+  for (let i = 0; i < 200 && store.getTreasury(faction) >= 0; i++) {
+    store.applyEvent({ type: 'treasuryChange', faction, delta: -500 })
+  }
+  expect(store.getTreasury(faction)).toBeLessThan(0)
 }
 
 /** 找出某势力的某座邻接他方势力的城市（无则 null） */
@@ -130,6 +139,72 @@ describe('ruleDecideFaction', () => {
     // 战斗中的 JPN 不发起新动作（可能因无城返回 null，但绝不 battle）
     const d = ruleDecideFaction(Owner.JPN)
     expect(d === null || d.order.order !== 'battle').toBe(true)
+  })
+
+  it('欠饷且为进攻方时下达合法 stopBattle 止损撤退', () => {
+    const store = initWorld()
+    const faction = Owner.JPN
+    const frontier = findBorderCity(store, faction)
+    expect(frontier).not.toBeNull()
+    const from = frontier as CityState
+    const cities = store.cities as unknown as Record<string, CityState>
+    const toGb = adjacentOf(from.gb).find((g) => {
+      const t = cities[g]
+      return t && t.owner !== faction && t.owner !== Owner.NEUTRAL
+    })!
+    const enemy = cities[toGb]
+    store.applyEvent({
+      type: 'battleStart',
+      battleId: 'battle_insolvent_attacker',
+      fromGb: from.gb,
+      targetGb: toGb,
+      fromName: from.name,
+      toName: enemy.name,
+      attacker: faction,
+      defender: enemy.owner,
+    })
+    makeInsolvent(store, faction)
+
+    const d = ruleDecideFaction(faction)
+    expect(d).not.toBeNull()
+    expect(d!.order.order).toBe('stopBattle')
+    expect(d!.order.id).toBe('battle_insolvent_attacker')
+    // checkLiveOrder 只放行 reason='retreat'（中文说明走 text / decision.reason）
+    expect(d!.order.reason).toBe('retreat')
+    expect(d!.order.text).toBe('国库欠饷，止损撤退')
+    expect(d!.reason).toContain('国库欠饷')
+    expect(d!.priority).toBe(60) // PRIORITY_REINFORCE
+    // 合法性：与执行层同一守卫（actor=本势力时只能撤回本方发起的战斗）
+    expect(checkLiveOrder(d!.order, { authority: 'faction', actor: faction }).ok).toBe(true)
+  })
+
+  it('欠饷但无进攻战线（守方/无战事）时返回 null 不烧银', () => {
+    const store = initWorld()
+    const faction = Owner.JPN
+    const frontier = findBorderCity(store, faction)
+    expect(frontier).not.toBeNull()
+    const mine = frontier as CityState
+    const cities = store.cities as unknown as Record<string, CityState>
+    const enemyGb = adjacentOf(mine.gb).find((g) => {
+      const t = cities[g]
+      return t && t.owner !== faction && t.owner !== Owner.NEUTRAL
+    })!
+    const enemyOwner = cities[enemyGb].owner
+    makeInsolvent(store, faction)
+    // 无任何战斗：不发 battle/recruit/fortify/rally 等无力支付的指令
+    expect(ruleDecideFaction(faction)).toBeNull()
+    // 仅作为守方参战：仍返回 null（守方无权撤回敌方发起的战斗）
+    store.applyEvent({
+      type: 'battleStart',
+      battleId: 'battle_insolvent_defender',
+      fromGb: enemyGb,
+      targetGb: mine.gb,
+      fromName: cities[enemyGb].name,
+      toName: mine.name,
+      attacker: enemyOwner,
+      defender: faction,
+    })
+    expect(ruleDecideFaction(faction)).toBeNull()
   })
 })
 

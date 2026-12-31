@@ -10,6 +10,8 @@
       >
         <div
           class="modal"
+          role="dialog"
+          :aria-label="title || undefined"
           :class="{ draggable, parchment: variant === 'parchment' }"
           :style="modalStyle"
           @mousedown="onModalMouseDown"
@@ -20,7 +22,7 @@
                 <span class="modal-title">{{ title }}</span>
               </slot>
             </div>
-            <span v-if="closable" class="modal-close" @click="onCloseClick">&times;</span>
+            <button v-if="closable" type="button" class="modal-close" aria-label="关闭弹窗" @click="onCloseClick">&times;</button>
           </div>
           <div class="modal-body">
             <slot />
@@ -73,11 +75,29 @@ const { zIndex: managedZ, bringToFront, offsetX, offsetY } = useZIndex(
   props.draggable ? undefined : props.zIndex,
 )
 
-const posX = ref((props.initX ?? 160) + (props.cascadeOffset ? offsetX : 0))
-const posY = ref((props.initY ?? 160) + (props.cascadeOffset ? offsetY : 0))
+// 纯钳位：拖拽/层叠/初始位置一律不得把面板标题栏推出视口外（x 保留至少 160px 可见宽、y 保留 64px），
+// 否则面板一旦 off-screen 便再也拖不回来。窗口尺寸小于该下限时收敛到 8px 边距。
+function clampPosition(x: number, y: number): { x: number; y: number } {
+  const maxX = Math.max(8, window.innerWidth - 160)
+  const maxY = Math.max(8, window.innerHeight - 64)
+  return {
+    x: Math.min(Math.max(x, 8), maxX),
+    y: Math.min(Math.max(y, 8), maxY),
+  }
+}
+
+const initialPos = clampPosition(
+  (props.initX ?? 160) + (props.cascadeOffset ? offsetX : 0),
+  (props.initY ?? 160) + (props.cascadeOffset ? offsetY : 0),
+)
+const posX = ref(initialPos.x)
+const posY = ref(initialPos.y)
 const viewportWidth = ref(window.innerWidth)
 function onResize(): void {
   viewportWidth.value = window.innerWidth
+  const clamped = clampPosition(posX.value, posY.value)
+  posX.value = clamped.x
+  posY.value = clamped.y
 }
 onMounted(() => window.addEventListener('resize', onResize))
 
@@ -87,6 +107,9 @@ watch(
   (v) => {
     if (v && props.draggable) {
       bringToFront()
+      const clamped = clampPosition(posX.value, posY.value)
+      posX.value = clamped.x
+      posY.value = clamped.y
     }
   },
 )
@@ -140,8 +163,12 @@ function onDragStart(e: MouseEvent): void {
 
 function onDragMove(e: MouseEvent): void {
   if (!isDragging) return
-  posX.value = dragOrigX + (e.clientX - dragStartX)
-  posY.value = dragOrigY + (e.clientY - dragStartY)
+  const clamped = clampPosition(
+    dragOrigX + (e.clientX - dragStartX),
+    dragOrigY + (e.clientY - dragStartY),
+  )
+  posX.value = clamped.x
+  posY.value = clamped.y
 }
 
 function onDragEnd(): void {
@@ -188,6 +215,11 @@ function onCloseClick(): void {
   backdrop-filter: blur(16px);
   box-shadow: 0 8px 32px rgba(0, 0, 0, 0.6);
   pointer-events: auto;
+  /* 高度兜底：矮屏（720p/768p）下弹窗不得溢出视口底部被裁剪；内容过长时由 .modal-body 滚动，
+     已有内部滚动区的面板（如 CampaignPanel 的 calc(100dvh - 260px)）高度远小于此上限，不会双重滚动。 */
+  max-height: calc(100dvh - 32px);
+  display: flex;
+  flex-direction: column;
 }
 
 .modal.draggable {
@@ -198,6 +230,7 @@ function onCloseClick(): void {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-shrink: 0;
   padding: 16px 20px;
   border-bottom: 1px solid rgba(255, 255, 255, 0.1);
 }
@@ -266,6 +299,10 @@ function onCloseClick(): void {
 }
 
 .modal-close {
+  background: transparent;
+  border: none;
+  padding: 0 4px;
+  font: inherit;
   color: #888;
   font-size: 22px;
   cursor: pointer;
@@ -277,8 +314,16 @@ function onCloseClick(): void {
   color: #fff;
 }
 
+.modal-close:focus-visible {
+  outline: 2px solid var(--cinnabar);
+  outline-offset: 2px;
+  border-radius: var(--radius-xs);
+}
+
 .modal-body {
   padding: 12px 20px 20px;
+  min-height: 0;
+  overflow-y: auto;
 }
 
 /* ── 物质化入场（Apple §7 / §12）：遮罩淡入 + 弹窗缩放+模糊，原路退场 ──

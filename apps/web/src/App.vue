@@ -116,6 +116,7 @@ function onBackToSelector(): void {
   --brown-deep: #7a5c30;
   --brown-line: #b8a07a;
   --brown-line-faint: rgba(138, 109, 75, 0.22);
+  --line-soft: rgba(138, 109, 75, 0.3);
   --brown-warm: #a08050;
   --brown-soft: #b0a080;
   --brown-pale: #c9bca0;

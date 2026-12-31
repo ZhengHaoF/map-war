@@ -3488,8 +3488,18 @@ onUnmounted(() => {
   left: 16px;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 5px;
+  max-height: calc(100dvh - 56px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  padding-right: 4px;
   z-index: 1000;
+}
+
+.layer-switcher > button,
+.layer-switcher > .switcher-divider {
+  flex-shrink: 0;
 }
 
 @media (max-width: 600px) {
@@ -3510,14 +3520,14 @@ onUnmounted(() => {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 8px 16px;
+  padding: 6px 12px;
   border: 1px solid rgba(138, 109, 75, 0.35);
   border-radius: var(--radius-sm);
   background: linear-gradient(to bottom, var(--paper-input), var(--paper-darker));
   color: var(--ink);
   font-family: var(--font-kai);
   letter-spacing: 1px;
-  font-size: 14px;
+  font-size: 13px;
   cursor: pointer;
   /* 只过渡可加速属性，渐变背景不进过渡（Apple §11） */
   transition:
