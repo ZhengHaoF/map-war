@@ -40,6 +40,7 @@ import {
   INTENT_LABELS,
   isCountryTarget,
   readRelation,
+  truceUntilFrom,
 } from '@/utils/diplomacy'
 import { resolveLocationId } from '@/utils/locationResolver'
 import { OCCUPATION_CONSOLIDATION_TURNS } from '@/data/gameConfig'
@@ -310,7 +311,9 @@ export function useDiplomacyBus() {
   ): DiplomacyRecord | null {
     if (fromFaction === targetFaction) return null
     if (!store.activeFactions.includes(fromFaction) || !store.activeFactions.includes(targetFaction)) return null
-    if (intent === 'war' && isInTruce(store.relations, fromFaction, targetFaction, store.currentDate)) return null
+    // 停战期内一律拒绝宣战提案（与玩家路径一致）——不建 session，只留一条可读回绝叙事
+    const truceBlocked = intent === 'war'
+      && isInTruce(store.relations, fromFaction, targetFaction, store.currentDate)
 
     const round: DiplomacyRound = {
       round: 1,
@@ -331,6 +334,17 @@ export function useDiplomacyBus() {
       rounds: [round],
       status: 'negotiating' as const,
       createdAt: store.currentDate,
+    }
+
+    // 停战期内一律拒绝宣战提案：不改关系，只归档回绝叙事
+    if (truceBlocked) {
+      const truceUntil = readRelation(store.relations, fromFaction, targetFaction).truceUntil ?? ''
+      const targetLabel = OWNER_LABELS[targetFaction] ?? targetFaction
+      record.status = 'settled'
+      record.finalStance = 'reject'
+      record.settleNarrative = `${targetLabel}指出双方尚在停战期内（至 ${truceUntil}），拒绝撕毁停战协定，暂不言战。`
+      store.upsertDiplomacyRecord(record)
+      return record
     }
 
     // 若目标是玩家势力，拉起 session 并推送 Toast 提醒
@@ -374,6 +388,8 @@ export function useDiplomacyBus() {
         a: fromFaction,
         b: targetFaction,
         status: rs,
+        // 停战 = peace + 停战期；同盟/宣战不记冷却（reducer 也只在 peace 时保留）
+        ...(intent === 'peace' ? { truceUntil: truceUntilFrom(store.currentDate) } : {}),
         note: `${OWNER_LABELS[fromFaction] ?? fromFaction} 与 ${OWNER_LABELS[targetFaction] ?? targetFaction} 达成${rs === 'alliance' ? '同盟' : rs === 'war' ? '宣战' : '停战'}协定`,
         recordId: record.id,
       })
@@ -568,7 +584,9 @@ export function useDiplomacyBus() {
       const treaty = planConditions(conditions ?? [], session.playerFaction, session.targetFaction)
       if (rs && session.targetFaction && treaty)
         treaty.push({ type: 'relationChange', a: session.playerFaction, b: session.targetFaction,
-          status: rs, recordId: session.id, note: '双方外交协定' })
+          status: rs, recordId: session.id, note: '双方外交协定',
+          // 停战一致落停战期：peace + truceUntil；解除同盟按 peace 但不记冷却
+          ...(session.intent === 'peace' ? { truceUntil: truceUntilFrom(store.currentDate) } : {}) })
       {
         const condOk = !!treaty && store.applyEvents(treaty).ok
         if (!condOk) {

@@ -12,6 +12,12 @@ import { Owner, OWNER_LABELS } from '@/data/owners'
 import { round1 } from '@/utils/format'
 import { receiptText } from './commandFeedback'
 import { aiStatusText, isAiDegraded } from './aiStatus'
+import { getFactionGoalTitleByGoalId } from '@/data/factionGoals'
+import {
+  GOAL_REWARD_TREASURY,
+  GOAL_REWARD_CAPITAL_MORALE,
+  GOAL_PENALTY_TREASURY,
+} from '@/data/gameConfig'
 
 // ─── 势力 / 城市查询 ───
 
@@ -53,6 +59,7 @@ export function eventBadge(e: GameEvent): string {
     economicTick: '经济',
     relationChange: '外交',
     pauseForPlayer: '定夺',
+    goalResolved: '目标',
   }
   // battleEnd 徽章按 reason 细分，避免统一"停战"对撤退/崩溃/溃散表述不准
   if (e.type === 'battleEnd') {
@@ -169,6 +176,17 @@ export function describeEvent(e: GameEvent, cities: Record<string, { name: strin
     }
     case 'pauseForPlayer':
       return '控制权交还玩家，等待定夺'
+    case 'goalResolved': {
+      const title = getFactionGoalTitleByGoalId(e.goalId) ?? e.goalId
+      const detail =
+        e.rewardText ??
+        (e.outcome === 'completed'
+          ? `获银 ${GOAL_REWARD_TREASURY} 万、首都士气 +${GOAL_REWARD_CAPITAL_MORALE}`
+          : `银库 -${GOAL_PENALTY_TREASURY}、士气受损`)
+      return e.outcome === 'completed'
+        ? `${fn(e.faction)} 达成中期目标「${title}」，${detail}`
+        : `${fn(e.faction)} 错失中期目标「${title}」，${detail}`
+    }
     case 'relationChange': {
       const verb = e.status === 'war' ? '宣战' : e.status === 'alliance' ? '结盟' : '停战'
       return `${fn(e.a)} ⇄ ${fn(e.b)} ${verb}${e.note ? `（${e.note}）` : ''}`
@@ -193,7 +211,8 @@ export function isImportantEvent(e: GameEvent): boolean {
     e.type === 'capture' ||
     (e.type === 'relationChange' && e.status === 'war') ||
     e.type === 'battleStart' ||
-    (e.type === 'battleEnd' && e.reason === 'capture')
+    (e.type === 'battleEnd' && e.reason === 'capture') ||
+    e.type === 'goalResolved'
   )
 }
 

@@ -81,6 +81,8 @@ const useCustomProps = computed(() => props.loading !== undefined)
 const completedTasks = computed(() => worldAiTasks.value.filter(task =>
   !['waiting', 'requesting', 'retrying'].includes(task.state)).length)
 function taskStateText(task: WorldAiTask): string {
+  // 兜底任务行：不是模型请求，而是模型失败后由本地规则补发的指令
+  if (task.id === 'fallback:rule') return '模型失败，本地规则补发'
   if (task.state === 'waiting') return '准备请求'
   if (task.state === 'requesting') return `请求 ${task.attempt}/${task.maxAttempts}`
   if (task.state === 'retrying') return `等待重试 ${task.attempt}/${task.maxAttempts}（退避 ${Math.ceil((task.retryDelayMs ?? 0) / 1000)} 秒）`

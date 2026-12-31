@@ -119,8 +119,12 @@ describe('one-settlement tactical comparison', () => {
     expect(tacticalText(value)).toContain('守方士气10→')
   })
   it('does not describe a narrow exchange classified consider as relatively favorable', () => {
-    // 15% vs 16% losses: defender ratio exceeds attacker ratio, but not by 20%.
-    const value = compareBattle({ ...base, atkForce: 110, defTroops: 100 })
+    // 守方压力项（α=0.15，docs/battle-attacker-pressure.md）后，1.1 倍兵力已不再“窄而不亏”：
+    // 110v100 时守损率 0.088 < 1.2×攻损率 0.0909 仍成立，但攻方士气每轮掉得比守方快，
+    // 静态推演里攻方第 15 轮就进崩溃区（守方第 17 轮）→ risk 升为 high。
+    // 因此这里改用刚好能让攻方撑住的最小比值 1.2（攻损 10.8/轮、守损 9.6/轮 → 双方均 -3 士气/轮，
+    // 推演攻方第 16 轮、守方第 14 轮进崩溃区，攻方不再先崩），仍是“窄交换”，但不得说成相对有利。
+    const value = compareBattle({ ...base, atkForce: 120, defTroops: 100 })
     expect(value.risk).toBe('consider')
     expect(value.reasons.join('')).not.toContain('当前基础比例消耗相对有利')
     expect(value.reasons.join('')).toContain('差距较小')

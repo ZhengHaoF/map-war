@@ -39,7 +39,10 @@ export default defineConfig({
     },
   },
   server: {
-    port: 5714,
+    port: 5715,
+    // 显式绑定 IPv4 回环：不设时按 localhost 解析，在本机只绑到 ::1，而本机连 ::1 会被拒绝(EACCES)，
+    // 导致 localhost/127.0.0.1/frp 转发全都打不开；绑 127.0.0.1 后浏览器访问 localhost 会自动回落到 IPv4
+    host: '127.0.0.1',
     // frp 穿透域名访问本地 dev server 需显式放行（Vite 6 起默认仅信任 localhost，防 DNS rebinding）
     // 前导点 = 放行 infocloud.top 下所有子域名，换 frp 机器（frp2/frp3…）不用改配置
     allowedHosts: ['.infocloud.top'],

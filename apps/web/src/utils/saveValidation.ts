@@ -68,6 +68,7 @@ const required: Record<GameEvent['type'], { strings?: string[]; numbers?: string
   economicTick: {},
   relationChange: { strings: ['a', 'b', 'status'] },
   pauseForPlayer: {},
+  goalResolved: { strings: ['faction', 'goalId', 'outcome', 'date'], numbers: ['turn'] },
   actionSpent: { strings: ['faction'], numbers: ['amount'] },
   actionRefunded: { strings: ['faction'], numbers: ['amount'] },
 }
@@ -90,6 +91,12 @@ export function isSavedEvent(value: unknown): value is GameEvent {
     event.factions.some(f => typeof f !== 'string'))) return false
   if (event.type === 'relationChange' && !['peace', 'war', 'alliance'].includes(event.status as string)) return false
   if (event.type === 'cityStatChange' && !['industry', 'food', 'fort', 'cityLevel'].includes(event.field as string)) return false
+  if (event.type === 'goalResolved') {
+    if (!['completed', 'expired'].includes(event.outcome as string)) return false
+    if (typeof event.date !== 'string' || !isoDate(event.date)) return false
+    if (!Number.isInteger(event.turn)) return false
+    if (event.rewardText !== undefined && typeof event.rewardText !== 'string') return false
+  }
   if (event.type === 'narrative' && event.scope !== undefined && event.scope !== 'world-turn') return false
   if (event.type === 'dateAdvance') {
     const date = event.date as string

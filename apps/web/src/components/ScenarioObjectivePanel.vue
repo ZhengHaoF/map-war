@@ -56,6 +56,20 @@
             <div class="fg-progress-fill" :style="{ width: factionGoal.progressPct + '%' }"></div>
           </div>
         </div>
+        <div class="fg-meta">
+          <span
+            class="fg-deadline"
+            :class="{ warn: goalDeadlineWarn, 'fg-deadline--expired': goalStatus === 'expired' }"
+            >{{ goalDeadlineText }}</span
+          >
+          <span
+            v-if="goalStatus !== 'active'"
+            class="fg-badge"
+            :class="{ 'fg-badge--expired': goalStatus === 'expired' }"
+            >{{ goalStatus === 'completed' ? '已达成' : '已过期' }}</span
+          >
+        </div>
+        <p class="fg-terms">{{ goalTermsText }}</p>
         <ol class="fg-steps">
           <li
             v-for="step in factionGoal.steps"
@@ -73,9 +87,11 @@
           </li>
         </ol>
         <p v-if="factionGoal.completed" class="fg-complete">
-          战略目标全部达成。此为只读目标，不改变全国胜负。
+          战略目标全部达成，奖惩已按上述条款结算；不改变全国胜负。
         </p>
-        <small v-else class="fg-note">中期战略目标只读展示，随当前局势实时变化，不发额外银粮。</small>
+        <small v-else class="fg-note"
+          >中期战略目标随当前局势实时变化；达成与过期会按上述奖惩结算（银与首都士气）。</small
+        >
       </section>
       <p v-else-if="!isScc" class="fg-hint">请先选择势力，再查看其战略目标。</p>
     </section>
@@ -87,6 +103,7 @@ import { useGameStore } from '@/stores/game'
 import { Owner, OWNER_LABELS } from '@/data/owners'
 import { SOUTHWEST_SCENARIO } from '@/utils/scenarioObjective'
 import { evaluateFactionGoals } from '@/utils/factionGoals'
+import { factionGoalId, goalPenaltyOf, goalResolutionKey, goalRewardOf } from '@/data/factionGoals'
 import GameModal from '@/components/ui/GameModal.vue'
 import GameButton from '@/components/ui/GameButton.vue'
 defineProps<{ visible: boolean }>()
@@ -104,8 +121,54 @@ const modalTitle = computed(() =>
 const factionGoal = computed(() => {
   const faction = store.currentFaction
   return faction
-    ? evaluateFactionGoals(faction, store.cities, store.turnCount, store.getTreasury(faction))
+    ? evaluateFactionGoals(
+        faction,
+        store.cities,
+        store.turnCount,
+        store.getTreasury(faction),
+        store.goalResolutions,
+      )
     : null
+})
+
+/**
+ * 中期目标结算状态：优先取 store.goalResolutions（由 goalResolved 事件重放重建），
+ * 无结算记录时回退当前评估（同一回合刚达成、事件尚未重放的情形）。
+ */
+const goalStatus = computed<'completed' | 'expired' | 'active'>(() => {
+  const faction = store.currentFaction
+  const goal = factionGoal.value
+  if (!goal || !faction) return 'active'
+  const record = store.goalResolutions[goalResolutionKey(faction, factionGoalId(faction))]
+  if (record) return record.outcome
+  if (goal.completed) return 'completed'
+  return goal.expired ? 'expired' : 'active'
+})
+
+/** 期限行：进行中显示剩余回合，达成只报期限，过期只报已过期（不显示剩余） */
+const goalDeadlineText = computed(() => {
+  const goal = factionGoal.value
+  if (!goal) return ''
+  if (goalStatus.value === 'expired') return `已过期（第 ${goal.deadlineTurn} 回合）`
+  if (goalStatus.value === 'completed') return `期限：第 ${goal.deadlineTurn} 回合`
+  return `期限：第 ${goal.deadlineTurn} 回合（剩余 ${Math.max(0, goal.remainingTurns)} 回合）`
+})
+
+/** 剩余 ≤3 回合时用警示色（仅进行中） */
+const goalDeadlineWarn = computed(
+  () => goalStatus.value === 'active' && (factionGoal.value?.remainingTurns ?? 99) <= 3,
+)
+
+/** 奖惩行：数值一律取自目标定义（势力可覆盖，不写死） */
+const goalTermsText = computed(() => {
+  const def = factionGoal.value?.def
+  if (!def) return ''
+  const reward = goalRewardOf(def)
+  const penalty = goalPenaltyOf(def)
+  return (
+    `达成：银 +${reward.treasury} 万、首都士气 +${reward.morale}；` +
+    `过期：银 -${penalty.treasury} 万、士气 -${penalty.morale}`
+  )
 })
 function start() {
   store.applyEvent({ type: 'scenarioStarted', id: SOUTHWEST_SCENARIO, faction: Owner.SCC })
@@ -224,6 +287,56 @@ function start() {
   font-size: 12px;
   color: var(--ink-soft);
   font-variant-numeric: tabular-nums;
+}
+/* 期限 / 结算状态徽记（与步骤印章同源：朱砂实印 = 达成，空心朱线 = 已过期） */
+.fg-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+}
+.fg-deadline {
+  font-size: 12px;
+  color: var(--ink-soft);
+  letter-spacing: 0.5px;
+  font-variant-numeric: tabular-nums;
+}
+.fg-deadline.warn {
+  color: var(--cinnabar);
+  font-weight: 600;
+}
+.fg-deadline--expired {
+  color: var(--danger-ink);
+  font-weight: 600;
+}
+.fg-badge {
+  margin-left: auto;
+  flex-shrink: 0;
+  font-family: var(--font-xing);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 1px;
+  padding: 1px 7px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--cinnabar);
+  background: var(--cinnabar);
+  color: var(--cinnabar-ink, #fbeee6);
+  box-shadow:
+    0 0 0 2px var(--paper-faint),
+    0 0 0 3px rgba(176, 74, 58, 0.3);
+}
+.fg-badge--expired {
+  background: transparent;
+  border-color: rgba(138, 40, 40, 0.55);
+  color: var(--danger-ink);
+  box-shadow: none;
+}
+.faction-goal .fg-terms {
+  margin: 6px 0 0;
+  font-size: 11px;
+  line-height: 1.6;
+  color: var(--ink-muted);
+  letter-spacing: 0.2px;
 }
 .fg-progress-track {
   height: 8px;

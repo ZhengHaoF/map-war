@@ -1,3 +1,4 @@
+import { ref } from 'vue'
 import { useGameStore } from '@/stores/game'
 import type { SaveMeta } from '@/stores/game'
 import { useToast } from '@/composables/useToast'
@@ -5,6 +6,38 @@ import { useAgentKernel } from '@/composables/useAgentKernel'
 import { useGameScheduler } from '@/composables/useGameScheduler'
 import { aiEffectsPending } from '@/composables/useAiChat'
 import { useDiplomacyBus } from '@/composables/useDiplomacyBus'
+
+/**
+ * 新局舞台状态：true = 本轮把舞台交给择势面板（App.vue 据此在「存档选择器 / 择势」之间二选一）。
+ * 放在模块级而不是 App.vue 的局部 ref，是因为游戏内「读取 → 另起新局」也要把舞台交回择势。
+ */
+const onboardingStage = ref(false)
+
+/** 重开时同样不能跨过进行中的推演/已接受的行动，与读档同一条守望判据。 */
+function resetBlocked(): boolean {
+  return useAgentKernel().loading.value || useGameScheduler().status.value === 'running'
+    || useGameScheduler().queue.value.length > 0 || aiEffectsPending.value > 0
+}
+
+/**
+ * 另起新局：世界重置回开局，再把舞台交回择势。
+ * 重置本身复用 GameOverModal「重新开始」那条路径（resetGameOver + initWorld），不另写一套。
+ * 返回是否真的重置。
+ */
+function startNewGame(): boolean {
+  const { push: pushToast } = useToast()
+  if (resetBlocked()) {
+    pushToast({ icon: 'alert-triangle', tone: 'amber', title: '暂不能另起新局',
+      text: '世界回合或已接受的行动正在结算，请结束后再重开。' })
+    return false
+  }
+  const store = useGameStore()
+  store.resetGameOver()
+  store.initWorld()
+  onboardingStage.value = true
+  pushToast({ icon: 'refresh', tone: 'neutral', title: '另起新局', text: '旧局已重置，请重新择势' })
+  return true
+}
 
 /**
  * 存档读写的统一入口（供存档选择器等 UI 使用）。
@@ -94,5 +127,5 @@ export function useSaveGame() {
     return `save_${Date.now().toString(36)}`
   }
 
-  return { loadGame, saveGame, deleteGame, listGames, newSlotName }
+  return { loadGame, saveGame, deleteGame, listGames, newSlotName, onboardingStage, startNewGame }
 }

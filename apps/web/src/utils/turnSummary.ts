@@ -10,6 +10,7 @@ import {
   SUMMARY_GROUP_ORDER,
 } from './eventDescribe'
 import { round1 } from './format'
+import { aiFallbackText } from './aiStatus'
 
 export interface SummaryRow {
   badge: string
@@ -60,6 +61,13 @@ export function summarizeTurn({ events, player, cities, ownershipBefore = {} }: 
   const raw = (key: SummaryGroup, e: GameEvent) =>
     add(key, eventBadge(e), describeEvent(e, cities), isImportantEvent(e))
   for (const e of events) {
+    // 规则兜底单独成行（W3）：模型失败、本地规则补发了指令，与「决策缺失」区分开。
+    // 非兜底的 aiStatus 仍走原有口径（降级才进摘要），行为不变。
+    if (e.type === 'aiStatus' && e.fallback !== undefined) {
+      add('大势', '规则兜底',
+        `${e.factions.map(factionName).join('、')}模型失败，${aiFallbackText(e)}`, true)
+      continue
+    }
     if (e.type === 'commandReceipt') {
       if (!e.ok) {
         if (e.faction === player) add('大势', '未执行', `${e.label}：${e.reason ?? '未完成'}`, true)

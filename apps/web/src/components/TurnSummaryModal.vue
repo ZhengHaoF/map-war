@@ -12,8 +12,20 @@
       <!-- 滚动区：事件多时只滚这里，底栏固定不动 -->
       <div class="tsm-scroll">
         <div v-if="degraded" class="tsm-warning" role="alert">
-          本回合 AI 降级：部分决策或叙事缺失，不能视为敌方主动不行动。
-          已完成的经济、行动与日期不自动重跑；详细状态见下方与完整事件。
+          <template v-if="fallbackDecided">
+            <template v-if="fallbackOrders > 0">
+              本回合 AI 降级：部分模型请求失败，已按规则兜底补发指令（详见下方）。
+              已完成的经济、行动与日期不自动重跑。
+            </template>
+            <template v-else>
+              本回合 AI 降级：部分模型请求失败，已按规则兜底，但未找到可执行指令（见下方）。
+              已完成的经济、行动与日期不自动重跑。
+            </template>
+          </template>
+          <template v-else>
+            本回合 AI 降级：部分决策或叙事缺失，不能视为敌方主动不行动。
+            已完成的经济、行动与日期不自动重跑；详细状态见下方与完整事件。
+          </template>
         </div>
         <!-- 战局速览：本回合净收支 / 易主城池 / 当前危急边防 -->
         <section v-if="snapshot.visible" class="tsm-snapshot" aria-label="战局速览">
@@ -140,6 +152,13 @@ const projection = computed(() => summarizeTurn({ events: props.events,
   player: store.currentFaction, cities: store.cities, ownershipBefore: props.ownershipBefore }))
 const groups = computed(() => projection.value.groups)
 const degraded = computed(() => props.events.some(e => e.type === 'aiStatus' && isAiDegraded(e)))
+const fallbackDecided = computed(() => props.events.some(
+  e => e.type === 'aiStatus' && isAiDegraded(e) && typeof e.fallback === 'number',
+))
+const fallbackOrders = computed(() => props.events.reduce((sum, e) => {
+  if (e.type !== 'aiStatus' || !isAiDegraded(e) || typeof e.fallback !== 'number') return sum
+  return sum + e.fallback
+}, 0))
 
 function formatSigned(n: number): string {
   return `${n >= 0 ? '+' : ''}${round1(n)}`

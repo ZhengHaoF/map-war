@@ -10,6 +10,18 @@
     @close="$emit('close')"
   >
     <div class="dip-root">
+      <!-- 外交关系一览：停战期内把「和平」显示为「停战至 yyyy-mm-dd」 -->
+      <div v-if="relationEntries.length" class="dip-relations">
+        <span
+          v-for="r in relationEntries"
+          :key="r.faction"
+          class="dip-rel"
+          :class="`dip-rel--${r.status}`"
+        >
+          <span class="dip-rel-name">{{ r.label }}</span>
+          <span class="dip-rel-status">{{ relationText(r) }}</span>
+        </span>
+      </div>
       <div class="dip-tabs">
         <button :class="['dip-tab', { active: tab === 'telegram' }]" @click="tab = 'telegram'">
           电报
@@ -52,6 +64,21 @@ const hasEnvoyPending = computed(() => {
   return s && s.status === 'negotiating'
 })
 
+/** 外交态势条目（与总览同源：store.myDiplomacy） */
+const relationEntries = computed(() => store.myDiplomacy.entries)
+
+/** 停战冷却期是否仍在生效 */
+function truceActive(r: { truceUntil?: string }): boolean {
+  return !!r.truceUntil && store.currentDate < r.truceUntil
+}
+
+/** 关系 → 简略文案（停战期内显示停战截止日） */
+function relationText(r: { status: string; truceUntil?: string }): string {
+  if (r.status === 'war') return '交战'
+  if (r.status === 'alliance') return '同盟'
+  return truceActive(r) ? `停战至 ${r.truceUntil}` : '和平'
+}
+
 function onEnvoyFromTelegram(payload: { targetFaction: string; intentText: string }): void {
   envoyPrefill.value = payload
   tab.value = 'envoy'
@@ -72,6 +99,55 @@ watch(
   flex-direction: column;
   height: 520px;
   overflow: hidden;
+}
+
+.dip-relations {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  flex-shrink: 0;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--brown-line-faint, rgba(138, 109, 75, 0.22));
+  max-height: 88px;
+  overflow-y: auto;
+}
+
+.dip-rel {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid rgba(138, 109, 75, 0.3);
+  font-family: var(--font-song, serif);
+  font-size: 12px;
+  letter-spacing: 0.5px;
+  background: rgba(255, 255, 255, 0.25);
+}
+
+.dip-rel-name {
+  color: var(--ink-strong, #3f2f1c);
+}
+
+.dip-rel-status {
+  color: var(--ink-soft, #7a5c38);
+  font-variant-numeric: tabular-nums;
+}
+
+.dip-rel--war {
+  border-color: rgba(176, 74, 58, 0.55);
+}
+
+.dip-rel--war .dip-rel-status {
+  color: var(--cinnabar, #b04a3a);
+}
+
+.dip-rel--alliance {
+  border-color: rgba(90, 122, 58, 0.55);
+}
+
+.dip-rel--alliance .dip-rel-status {
+  color: #5a7a3a;
 }
 
 .dip-tabs {

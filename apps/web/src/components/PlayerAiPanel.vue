@@ -93,7 +93,7 @@
           </div>
 
           <!-- 输入区 -->
-          <div v-show="!kernelLoading" class="chat-input-area">
+          <div v-show="!turnLoading" class="chat-input-area">
             <div class="action-budget" role="status" aria-live="polite">
               回合行动点 {{ actionPoints }}/{{ ACTION_POINTS_PER_TURN }}
               <span>改变世界消耗行动点，结束回合后恢复</span>
@@ -118,10 +118,10 @@
             <div class="chat-input-btns">
               <GameButton
                 parchment
-                :loading="kernelLoading"
+                :loading="turnLoading"
                 :disabled="busy"
                 title="结束玩家回合，启动世界AI推演"
-                @click="endPlayerTurn"
+                @click="onEndTurn"
               >
                 <IconEndTurn :size="14" />结束回合
               </GameButton>
@@ -152,7 +152,7 @@
 import { ref, computed, nextTick, onMounted, onUnmounted, watch } from 'vue'
 import { useAiOrchestrator } from '@/composables/useAiOrchestrator'
 import { useGameScheduler } from '@/composables/useGameScheduler'
-import { useAgentKernel } from '@/composables/useAgentKernel'
+import { endPlayerTurn, useEndTurn } from '@/composables/useEndTurn'
 import { useGameStore } from '@/stores/game'
 import { ACTION_POINTS_PER_TURN } from '@/data/gameConfig'
 import { Owner } from '@/data/owners'
@@ -184,7 +184,8 @@ const {
 
 const { status, submit, advance, executionResults } = useGameScheduler()
 
-const { loading: kernelLoading, endPlayerTurn } = useAgentKernel()
+// 结束回合与常驻状态栏（StatusBar）共用 useEndTurn 的同一份实现与忙碌判据
+const { loading: turnLoading, busy: turnBusy } = useEndTurn()
 const gameStore = useGameStore()
 const actionPoints = computed(() => gameStore.currentFaction ? gameStore.getActionPoints(gameStore.currentFaction) : 0)
 const outlook = computed(() => gameStore.currentFaction ? economyOutlook(
@@ -193,7 +194,13 @@ const outlook = computed(() => gameStore.currentFaction ? economyOutlook(
   gameStore.battles.filter(b => b.active && b.attacker === gameStore.currentFaction).length,
 ) : null)
 
-const busy = computed(() => loading.value || status.value === 'running' || kernelLoading.value)
+const busy = computed(() => loading.value || turnBusy.value)
+
+/** 唯一的结束回合入口：转调共用函数，面板内不再自己拼一套回合流程 */
+async function onEndTurn(): Promise<void> {
+  if (busy.value) return
+  await endPlayerTurn()
+}
 const sendButtonText = computed(() => {
   if (loading.value) return '解析中…'
   if (status.value === 'running') return '推进中…'

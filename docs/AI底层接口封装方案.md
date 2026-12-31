@@ -386,7 +386,7 @@ apps/web/src/
 
 - [x] `.env` 已 `gitignore`，Key 不入仓库、不入前端；前端零硬编码后端域名与 Key。
 - [x] 生产 `CORS` 由 `CORS_ORIGIN` 环境变量控制（默认 `http://localhost:5173`）；同时 Vite dev proxy `/api → http://localhost:3001` 也生效。
-      > ⚠ 注意：Vite 实际开发端口在 `vite.config.ts` 里是 **5714**，而 `CORS_ORIGIN` 默认 5173。本地联调时需把 `CORS_ORIGIN` 设为 `http://localhost:5714`（或改 Vite 端口为 5173），否则浏览器会被 CORS 拦截。
+      > ⚠ 注意：Vite 实际开发端口在 `vite.config.ts` 里是 **5715**，而 `CORS_ORIGIN` 默认 5173。本地联调时需把 `CORS_ORIGIN` 设为 `http://localhost:5715`（或改 Vite 端口为 5173），否则浏览器会被 CORS 拦截。
 - [x] 后端对 LLM 异常统一转 502，缺配置转 503，错误 `detail` 不泄露 Key。
 - [x] **质量门禁**（2026-10-09 实跑）：`vue-tsc --noEmit` exit 0；`vitest run --pool=threads` 290 passed / 21 files；`eslint .` exit 0；`oxlint .` 3 处 error（均在 `llmClient.spec.ts`）。
 - [ ] **限流/审计未实现**：服务端 stateless（数据库依赖已移除），暂无按 IP/token 的限流与 `UsageLog`。若 Key 有泄漏风险，建议尽快在 `AiService` 加一层进程内速率限制（比重建 typeorm + better-sqlite3 审计链更轻）。

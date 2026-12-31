@@ -9,9 +9,16 @@
  * 的对象、或势力→数值的记录均可；不传时国库类步骤按 0 计（不达成），
  * 其余步骤照常评估。UI 层用 `store.getTreasury(faction)` 传入实时银库。
  */
-import type { CityState } from '@/stores/game'
+import type { CityState, GoalResolutionRecord } from '@/stores/game'
 import { Owner } from '@/data/owners'
-import { getFactionGoalDef, type FactionGoalDef, type FactionGoalStep } from '@/data/factionGoals'
+import {
+  factionGoalId,
+  getFactionGoalDef,
+  goalDeadlineOf,
+  goalResolutionKey,
+  type FactionGoalDef,
+  type FactionGoalStep,
+} from '@/data/factionGoals'
 import { getSupplyStatus } from '@/utils/supply'
 
 export interface EvaluatedFactionGoalStep {
@@ -30,6 +37,16 @@ export interface FactionGoalEvaluation {
   completedCount: number
   totalSteps: number
   completed: boolean
+  /** 目标期限（自开局起算的回合数，缺省取 gameConfig.GOAL_DEADLINE_TURNS） */
+  deadlineTurn: number
+  /** 距期限剩余回合数 = deadlineTurn - turnCount（可为负，负值即已超期） */
+  remainingTurns: number
+  /** 已过期：当前回合 > deadlineTurn 且尚未完成 */
+  expired: boolean
+  /** 已结算（传入的 resolutions 中存在本势力目标记录；未传或未记录则为 false） */
+  resolved: boolean
+  /** 结算记录明细（未结算为 undefined） */
+  resolution?: GoalResolutionRecord
   steps: EvaluatedFactionGoalStep[]
 }
 
@@ -66,14 +83,16 @@ function round1(value: number): number {
  *
  * @param faction 势力（NEUTRAL 或无目标表返回 null）
  * @param cities 城市表（空表返回 null）
- * @param turnCount 当前回合序号（补给判定用）
+ * @param turnCount 当前回合序号（补给判定 + 期限判定用）
  * @param treasury 实时银库（可选，仅 treasury 类步骤需要）
+ * @param resolutions 已结算记录（可选；key = `${faction}:${goalId}`，用于标记 resolved）
  */
 export function evaluateFactionGoals(
   faction: Owner,
   cities: Record<string, CityState>,
   turnCount = 0,
   treasury?: FactionGoalTreasuryInput,
+  resolutions?: Record<string, GoalResolutionRecord>,
 ): FactionGoalEvaluation | null {
   if (faction === Owner.NEUTRAL || !cities || Object.keys(cities).length === 0) return null
   const def = getFactionGoalDef(faction)
@@ -162,12 +181,23 @@ export function evaluateFactionGoals(
 
   const completedCount = steps.filter((step) => step.done).length
   const totalSteps = steps.length
+  const deadlineTurn = goalDeadlineOf(def)
+  const remainingTurns = deadlineTurn - turnCount
+  const completed = totalSteps > 0 && completedCount === totalSteps
+  const expired = !completed && turnCount > deadlineTurn
+  const resolution =
+    resolutions?.[goalResolutionKey(faction, factionGoalId(faction))] ?? resolutions?.[faction]
   return {
     def,
     progressPct: totalSteps ? Math.round((completedCount / totalSteps) * 100) : 0,
     completedCount,
     totalSteps,
-    completed: totalSteps > 0 && completedCount === totalSteps,
+    completed,
+    deadlineTurn,
+    remainingTurns,
+    expired,
+    resolved: resolution !== undefined,
+    ...(resolution ? { resolution: { ...resolution } } : {}),
     steps,
   }
 }

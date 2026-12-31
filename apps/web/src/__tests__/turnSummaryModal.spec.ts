@@ -204,7 +204,14 @@ describe('时局新电', () => {
 })
 
 describe('AI 降级警告', () => {
-  it('存在失败的 aiStatus 时显示降级警告', () => {
+  it('无 aiStatus 事件时不显示降级警告', () => {
+    setupCcpThreatWorld()
+    const wrapper = mountModal([])
+    expect(wrapper.find('[role="alert"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('仅有 failed 且无 fallback 字段时保持旧文案', () => {
     setupCcpThreatWorld()
     const events: GameEvent[] = [
       {
@@ -216,8 +223,80 @@ describe('AI 降级警告', () => {
       },
     ]
     const wrapper = mountModal(events)
-    expect(wrapper.get('[role="alert"]').text()).toContain('AI 降级')
-    expect(wrapper.get('[role="alert"]').text()).toContain('不自动重跑')
+    const alert = wrapper.get('[role="alert"]').text()
+    expect(alert).toContain('AI 降级')
+    expect(alert).toContain('不能视为敌方主动不行动')
+    expect(alert).toContain('详细状态见下方与完整事件')
+    expect(alert).toContain('不自动重跑')
+    wrapper.unmount()
+  })
+
+  it('failed 带 fallback:2 时显示规则兜底新文案，不再说不能视为敌方主动不行动', () => {
+    setupCcpThreatWorld()
+    const events: GameEvent[] = [
+      {
+        type: 'aiStatus',
+        phase: 'faction',
+        factions: [Owner.YUN],
+        status: 'failed',
+        reason: 'request',
+        fallback: 2,
+        fallbackLabels: ['进驻县城', '征粮'],
+      },
+    ]
+    const wrapper = mountModal(events)
+    const alert = wrapper.get('[role="alert"]').text()
+    expect(alert).toContain('部分模型请求失败，已按规则兜底补发指令（详见下方）')
+    expect(alert).toContain('不自动重跑')
+    expect(alert).not.toContain('不能视为敌方主动不行动')
+    wrapper.unmount()
+  })
+
+  it('failed 带 fallback:0 时显示未找到可执行指令', () => {
+    setupCcpThreatWorld()
+    const events: GameEvent[] = [
+      {
+        type: 'aiStatus',
+        phase: 'faction',
+        factions: [Owner.YUN],
+        status: 'failed',
+        reason: 'request',
+        fallback: 0,
+        fallbackLabels: [],
+      },
+    ]
+    const wrapper = mountModal(events)
+    const alert = wrapper.get('[role="alert"]').text()
+    expect(alert).toContain('已按规则兜底，但未找到可执行指令（见下方）')
+    expect(alert).toContain('不自动重跑')
+    expect(alert).not.toContain('不能视为敌方主动不行动')
+    wrapper.unmount()
+  })
+
+  it('多条 fallback 事件按总和判断：一条 0 一条 2 仍显示兜底补发指令', () => {
+    setupCcpThreatWorld()
+    const events: GameEvent[] = [
+      {
+        type: 'aiStatus',
+        phase: 'faction',
+        factions: [Owner.YUN],
+        status: 'failed',
+        reason: 'request',
+        fallback: 0,
+        fallbackLabels: [],
+      },
+      {
+        type: 'aiStatus',
+        phase: 'batch',
+        factions: [Owner.SCC],
+        status: 'failed',
+        reason: 'timeout',
+        fallback: 2,
+        fallbackLabels: ['驻防'],
+      },
+    ]
+    const wrapper = mountModal(events)
+    expect(wrapper.get('[role="alert"]').text()).toContain('已按规则兜底补发指令')
     wrapper.unmount()
   })
 })

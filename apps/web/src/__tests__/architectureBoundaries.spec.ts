@@ -148,7 +148,10 @@ describe('architecture boundary invariants', () => {
     const store = useGameStore()
     store.applyEvent({ type: 'relationChange', a: Owner.SHX, b: Owner.GXC,
       status: 'peace', truceUntil: '1932-01-01' })
-    expect(useDiplomacyBus().startAiDiplomacy(Owner.SHX, Owner.GXC, 'war', 'proposal')).toBeNull()
+    // 停战期内一律拒绝：归档一条可读回绝叙事，关系不变
+    const record = useDiplomacyBus().startAiDiplomacy(Owner.SHX, Owner.GXC, 'war', 'proposal')
+    expect(record?.finalStance).toBe('reject')
+    expect(record?.settleNarrative).toContain('停战')
     expect(store.relationBetween(Owner.SHX, Owner.GXC).status).toBe('peace')
   })
   it('late diplomacy result cannot write into a loaded world, even if transport ignores abort', async () => {

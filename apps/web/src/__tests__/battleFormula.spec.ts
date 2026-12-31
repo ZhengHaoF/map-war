@@ -29,11 +29,75 @@ describe('computeBaseBattle', () => {
     expect(withFort.defenderLoss).toBeLessThan(noFort.defenderLoss)
   })
 
-  it('工事不影响攻方减员', () => {
-    // 工事是守方修正，不应改变攻方减员
+  it('守方压力项：工事经“守方有效战力”抬高攻方减员（docs/battle-attacker-pressure.md）', () => {
+    // 旧公式下攻方损耗与守方规模/工事无关，硬嗑重兵坚城零额外代价（P0-2 的 Option B）。
+    // 新公式：攻损 × (1 + α × min(cap, 守军×fortF / 出兵×远征衰减))，α=0.15、cap=3。
     const noFort = computeBaseBattle({ atkForce: 100, defTroops: 100, atkMorale: 70, defMorale: 70, fort: 0 })
     const withFort = computeBaseBattle({ atkForce: 100, defTroops: 100, atkMorale: 70, defMorale: 70, fort: 100 })
-    expect(withFort.attackerLoss).toBe(noFort.attackerLoss)
+    // fort=0：fortF=1、压力比=100/100=1 → ×1.15 → 100×0.08×1.15 = 9.2
+    expect(noFort.attackerLoss).toBe(9.2)
+    // fort=100：fortF=2、压力比=min(3, 200/100)=2 → ×1.3 → 100×0.08×1.3 = 10.4
+    expect(withFort.attackerLoss).toBe(10.4)
+    expect(withFort.attackerLoss).toBeGreaterThan(noFort.attackerLoss)
+  })
+
+  it('α=0 时与旧公式逐位一致（压力项可完全关闭）', () => {
+    const prev = BATTLE_RULES.attackerPressureFactor
+    BATTLE_RULES.attackerPressureFactor = 0
+    try {
+      const r = computeBaseBattle({
+        atkForce: 1000, defTroops: 1000, atkMorale: 70, defMorale: 70, fort: 20, terrain: 'MOUNTAIN',
+      })
+      // 旧公式（无压力项）：攻损 = 1000 × 0.08 × 1.5(山地) × F(70)=1 = 120 → 0.1k 取整仍为 120
+      expect(r.attackerLoss).toBe(120)
+      // 守损与攻方士气与开关无关：ratio=min(3,max(0.5,1000/1000))=1，fortF=1.2 → 0.08×1/1.2 = 0.066667
+      // → 1000×0.066667 = 66.67 → 0.1k 取整 66.7；攻方士气 delta = -round(120/1000×30) = -4
+      expect(r.defenderLoss).toBe(66.7)
+      expect(r.atkMoraleDelta).toBe(-4)
+      // 守方士气 delta 也只由守损/守军/fortF 决定：-round(66.7/1000/1.2×30) = -round(1.6675) = -2
+      expect(r.defMoraleDelta).toBe(-2)
+    } finally {
+      BATTLE_RULES.attackerPressureFactor = prev
+    }
+  })
+
+  it('守方压力项：兵力相当 + 工事 20 时攻损约 ×1.18', () => {
+    // α=0.15、cap=3；fort=20 → fortF=1.2；守方有效战力 1000×1.2=1200 / 攻方 1000 = 1.2
+    // → 压力系数 1 + 0.15×1.2 = 1.18 → 攻损 1000×0.08×1×1.18 = 94.4（未触顶）
+    const r = computeBaseBattle({ atkForce: 1000, defTroops: 1000, atkMorale: 70, defMorale: 70, fort: 20 })
+    expect(r.attackerLoss).toBe(94.4)
+    // 对照：同为 1000v1000，fort=0 时压力比 1.0 → ×1.15 → 92
+    const flat = computeBaseBattle({ atkForce: 1000, defTroops: 1000, atkMorale: 70, defMorale: 70, fort: 0 })
+    expect(flat.attackerLoss).toBe(92)
+    expect(r.attackerLoss / flat.attackerLoss).toBeCloseTo(94.4 / 92, 10)
+  })
+
+  it('守方压力项：攻 3 倍守军触顶 ×1.45（cap=3）', () => {
+    // 平原、fort=0 → fortF=1：守方有效战力 3000 / 攻方 1000 = 3 → min(cap=3, 3) = 3
+    // → 压力系数 1 + 0.15×3 = 1.45 → 攻损 1000×0.08×1.45 = 116
+    const tough = computeBaseBattle({ atkForce: 1000, defTroops: 3000, atkMorale: 70, defMorale: 70, fort: 0 })
+    expect(tough.attackerLoss).toBe(116)
+    // 再堆守军（6 倍）不再加码：触顶后仍是 116（cap 的目的就是不让极端兵力差无限放大）
+    const tougher = computeBaseBattle({ atkForce: 1000, defTroops: 6000, atkMorale: 70, defMorale: 70, fort: 0 })
+    expect(tougher.attackerLoss).toBe(116)
+    // 守方公式不因压力项改变：ratio = 1000/3000 = 0.33 被 ratioClamp 下限抬到 0.5，fort=0 → fortF=1
+    // 守损 = 3000 × 0.08×0.5/1 × F(70)=1 = 120（仅由 ratio 钳制决定，与压力项无关）
+    expect(tough.defenderLoss).toBe(120)
+  })
+
+  it('守方压力项：打 1k 小守军几乎无影响（扫尾手感不变）', () => {
+    // 60k 攻 1k 守、工事 20：fortF=1.2 → 压力比 = 1×1.2/60 = 0.02 → 系数 1.003
+    // 攻损 = 60000×0.08×1.003 = 4814.4，与旧公式 4800 相差 0.3%，0.1k 网格上仅 +14.4
+    const small = computeBaseBattle({ atkForce: 60000, defTroops: 1000, atkMorale: 70, defMorale: 70, fort: 20 })
+    expect(small.attackerLoss).toBe(4814.4)
+    const prev = BATTLE_RULES.attackerPressureFactor
+    BATTLE_RULES.attackerPressureFactor = 0
+    try {
+      expect(computeBaseBattle({ atkForce: 60000, defTroops: 1000, atkMorale: 70, defMorale: 70, fort: 20 }).attackerLoss).toBe(4800)
+    } finally {
+      BATTLE_RULES.attackerPressureFactor = prev
+    }
+    expect(small.attackerLoss / 4800).toBeLessThan(1.01)
   })
 
   it('工事收益曲线：种子基准（20）以下线性、之上凹曲线递减（防刷数字）', () => {
@@ -69,7 +133,10 @@ describe('computeBaseBattle', () => {
     const r = computeBaseBattle({
       atkForce: 60, defTroops: 20, atkMorale: 70, defMorale: 55, fort: 20, terrain: 'PLAIN',
     })
-    expect(r.attackerLoss).toBe(4.8)
+    // 攻损含守方压力项：fort=20 → fortF=1.2，守方有效战力 20×1.2=24 / 攻方 60 = 0.4
+    // → 系数 1+0.15×0.4 = 1.06 → 60×0.08×1×1.06 = 5.088 → 0.1k 取整 5.1（旧公式为 4.8）
+    expect(r.attackerLoss).toBe(5.1)
+    // 守方公式未动：ratio 被钳到 3 → 20×0.08×3/1.2×F(55)=1.15 → 20×0.23 = 4.6
     expect(r.defenderLoss).toBe(4.6)
     // 0.1k 网格 ⇔ ×10 后为整数（否则会出现 1.2000000000000002 这类噪声）
     for (const loss of [r.attackerLoss, r.defenderLoss])
@@ -138,12 +205,22 @@ describe('computeBaseBattle', () => {
     const f0 = computeBaseBattle({ ...base, fort: 0 })
     const f20 = computeBaseBattle({ ...base, fort: 20 })
     const f100 = computeBaseBattle({ ...base, fort: 100 })
-    // fort=0 时 fortF=1.0，士气损失与旧公式严格一致
+    // 守方士气公式未动：fort=0 时 fortF=1.0，与旧公式严格一致。
+    // ratio=min(3,max(0.5,30000/6000=5))=3 → 守损率 0.08×3/1 = 0.24 → 守损 1440
+    // → delta = -round(1440/6000×30) = -round(7.2) = -7
     expect(f0.defMoraleDelta).toBe(-7)
     expect(f20.defMoraleDelta).toBeGreaterThan(f0.defMoraleDelta)
     expect(f100.defMoraleDelta).toBeGreaterThan(f20.defMoraleDelta)
-    // 只动守方士气：攻方士气 delta 不受工事影响
-    expect(f100.atkMoraleDelta).toBe(f0.atkMoraleDelta)
+    // 攻方士气 delta 仍由攻方损耗率推导，但工事现在经“守方压力项”间接抬高攻损，因此会跟着变狠：
+    // fort=0： 压力比 6000×1/30000=0.2 → 系数 1.03 → 攻损 30000×0.08×1.03 = 2472
+    //          → delta = -round(2472/30000×30) = -round(2.472) = -2
+    // fort=100：fortF=2 → 压力比 6000×2/30000=0.4 → 系数 1.06 → 攻损 2544
+    //          → delta = -round(2544/30000×30) = -round(2.544) = -3
+    expect(f0.atkMoraleDelta).toBe(-2)
+    expect(f100.atkMoraleDelta).toBe(-3)
+    // 且攻方士气损失仍随工事单调不减（守住的高墙同样磨掉攻军士气）
+    expect(f100.atkMoraleDelta).toBeLessThanOrEqual(f20.atkMoraleDelta)
+    expect(f20.atkMoraleDelta).toBeLessThanOrEqual(f0.atkMoraleDelta)
   })
 
   it('士气变化 delta 与 lossRate 成正比', () => {

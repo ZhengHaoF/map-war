@@ -140,6 +140,19 @@ export const BATTLE = {
   /** 兵力比钳制范围 [下限, 上限]。扩宽 → 极端兵力差更悬殊 */
   ratioClamp: [0.5, 3.0] as readonly [number, number],
 
+  /**
+   * 守方压力项系数 α（记作 α）：攻方损耗率 × (1 + α × min(attackerPressureCap, 守方有效战力 / 攻方有效战力))。
+   * 守方有效战力 = 守军 × 工事系数，攻方有效战力 = 出兵力 × 远征衰减。
+   * 0 = 关闭，回到“攻方损耗与守方规模无关”的旧公式（逐位一致）。
+   * 调大 → 以卵击石更痛、硬啃重兵坚城被明显劝退；调小 → 堆兵强攻重新划算。
+   * 对照组数据与选值理由见 docs/battle-attacker-pressure.md（同兵力+工事 20 约 ×1.18、3 倍守军触顶 ×1.45）。
+   */
+  attackerPressureFactor: 0.15,
+
+  /** 守方压力比上限。调大 → 极端兵力劣势的额外代价还能更高；
+   *  调小 → 攻方损耗更早封顶，重兵坚城的额外惩罚被压平成平台。 */
+  attackerPressureCap: 3,
+
   /** 士气崩溃判定 */
   collapse: {
     enabled: true,
@@ -236,6 +249,14 @@ export const RULE_AI_FORTIFY_AMOUNT = 8
 export const RULE_AI_TREASURY_RESERVE = 15
 export const RULE_AI_GRANARY_RESERVE = 6
 
+/**
+ * 模型失败时的规则兜底开关（2026-09-13 修订 docs/ai-fallback-and-load-boundary.md 的"不新增规则型敌方 AI"）。
+ * true → 模型请求失败 / 超时 / 回复不可解析 / 结果缺失时，用规则 AI 补发少量指令，让世界继续运转；
+ * false → 回到旧行为（该势力本回合不出手，只记 AI 降级）。
+ * 范围极窄：模型正常返回（含合法空计划）时完全不介入，仍由模型决策。
+ */
+export const LLM_FAILURE_RULE_FALLBACK = true
+
 
 // ═══════════════════════════════════════════════════════════
 //  四、历史叙事截断
@@ -260,6 +281,12 @@ export const MORALE_MAX = 100
 
 /** 城市初始 / 默认士气（种子数据未提供时回退） */
 export const DEFAULT_MORALE = 70
+
+/**
+ * 停战协定冷却期（日）。停战协定自签署日起 90 日内双方不得开战。
+ * 调大 → 和平更持久但局面更僵；调小 → 停战易被撕毁。
+ */
+export const TRUCE_DAYS = 90
 
 // ═══════════════════════════════════════════════════════════
 //  六、城市属性上限 & 战斗杂项
@@ -374,3 +401,29 @@ export const UNSUPPLIED_BATTLE_FACTOR = 0.8
 /** New captures yield only half their taxes/food during the next two economic ticks. */
 export const OCCUPATION_CONSOLIDATION_TURNS = 2
 export const OCCUPATION_YIELD_FACTOR = 0.5
+
+// ═══════════════════════════════════════════════════════════
+//  十、势力中期目标（期限 + 奖惩）
+// ═══════════════════════════════════════════════════════════
+// 全势力（玩家与 AI）各有一条三步中期目标链（见 data/factionGoals.ts）。
+// 结算只在「世界日期推进」的 tick 阶段由 kernel 判定一次，奖惩经 applyEvent 落 eventLog，
+// 结果写入 goalResolved 事件与快照 goalResolutions；读档重放只重放事件、不重新判定（幂等）。
+
+/** 中期目标默认期限（自开局起算的回合数）。当前回合 > deadlineTurn 仍未完成即过期。 */
+export const GOAL_DEADLINE_TURNS = 20
+
+/** 达成中期目标：奖励银库（万银）。调大 → 完成目标更划算 */
+export const GOAL_REWARD_TREASURY = 120
+
+/** 达成中期目标：首都士气 +（点）。调大 → 奖励更提振军心 */
+export const GOAL_REWARD_CAPITAL_MORALE = 8
+
+/** 错失中期目标：惩罚银库（万银，从银库扣除）。调大 → 逾期代价更沉重 */
+export const GOAL_PENALTY_TREASURY = 60
+
+/**
+ * 错失中期目标：首都士气 -（点）。
+ * 惩罚只施加于首都（不逐城扩散）：一回合内多家势力同时逾期时，逐城 moraleChange
+ * 会让 eventLog 膨胀数百条、拖慢重放；单一首都能保持事件日志简洁可解释。
+ */
+export const GOAL_PENALTY_MORALE = 6

@@ -91,7 +91,20 @@ export function computeBaseBattle(input: BattleInput): BaseResult {
   // terrain 键大小写归一：store/seed 存大写（MOUNTAIN/HILL/PLAIN/FOREST），config 键为小写
   const terrainF = r.terrainFactor[(input.terrain ?? 'plain').toLowerCase()] ?? 1.0
 
-  const atkLossRate = r.baseRate * terrainF * moraleFactor(input.atkMorale)
+  // 守方压力项（Option B，见 docs/battle-attacker-pressure.md）：攻方损耗也要付“对面多强”的代价，
+  // 否则“以卵击石”零成本，“别去硬啃重兵坚城”这条决策根本不存在。
+  // 压力比 = 守方有效战力 / 攻方有效战力 = (守军 × fortF) / (出兵 × 远征衰减)，钳到 [0, cap]。
+  // 直觉（α=0.15、cap=3）：打兵力相当、工事 20 的城 ≈ ×1.18（1+0.15×1.2）；
+  // 攻 3 倍守军时触顶 ×1.45（1+0.15×3，已到 cap，再堆守军不再加码）；
+  // 打 1k 小守军（60k 攻 1k 守）比值 ≈0.02 → ×1.003，几乎无影响，扫尾与旧手感一致。
+  // α=0 时 pressureF 恒为 1（乘 1 逐位不变），即旧公式；攻方士气仍由攻方损耗率推导，守方公式不动。
+  const pressureRatio = Math.min(
+    r.attackerPressureCap,
+    (input.defTroops * fortF) / Math.max(effectiveAtk, 1),
+  )
+  const pressureF = 1 + r.attackerPressureFactor * pressureRatio
+
+  const atkLossRate = r.baseRate * terrainF * moraleFactor(input.atkMorale) * pressureF
   const defLossRate = r.baseRate * ratio / fortF * moraleFactor(input.defMorale)
 
   const attackerLoss = Math.max(

@@ -31,6 +31,7 @@ import { isSavedEvent, isSaveEnvelope } from '@/utils/saveValidation'
 import type { PendingTurnSnapshot } from '@/composables/useAgentKernel'
 import { GAME_START_DATE, countOwnedByProvince } from '@/utils/chronicle'
 import { evaluateMilestones, MILESTONES, type MilestoneContext } from '@/data/milestones'
+import { goalResolutionKey } from '@/data/factionGoals'
 import { SOUTHWEST_SCENARIO, bridgeheadConditions, updateScenarioProgress, scenarioStatus as getScenarioStatus, type ScenarioProgress } from '@/utils/scenarioObjective'
 
 // 战斗元数据（PixiJS 句柄不进 store，由 gameOrders 模块本地持有）
@@ -196,6 +197,16 @@ export interface MilestoneRecord {
   turn: number
 }
 
+/** 中期目标结算结果：completed = 期限内达成；expired = 过期未达成 */
+export type GoalResolutionOutcome = 'completed' | 'expired'
+
+/** 已结算的中期目标记录（key = `${faction}:${goalId}`；随 goalResolved 事件重放重建） */
+export interface GoalResolutionRecord {
+  outcome: GoalResolutionOutcome
+  turn: number
+  date: string
+}
+
 export type GameEvent =
   | { type: 'scenarioStarted'; id: typeof SOUTHWEST_SCENARIO; faction: Owner }
   | {
@@ -266,6 +277,16 @@ export type GameEvent =
     }
   // ── 调度停点：不改世界态，仅标记「此处需玩家决策」，供读档还原暂停位置 ──
   | { type: 'pauseForPlayer' }
+  // ── 势力中期目标（W2a）：只记录结算结果，不发钱（奖惩由 kernel 另发 treasuryChange / moraleChange）──
+  | {
+      type: 'goalResolved'
+      faction: Owner
+      goalId: string
+      outcome: GoalResolutionOutcome
+      turn: number
+      date: string
+      rewardText?: string
+    }
   | { type: 'actionSpent'; faction: Owner; amount: number; key?: string }
   | { type: 'actionRefunded'; faction: Owner; amount: number; key?: string }
 
@@ -339,6 +360,8 @@ export interface WorldStateSnapshot {
   battles: BattleInfo[]
   /** 外交关系表（对称键 → 关系），供 AI 决策与战略校验 */
   relations: Record<string, Relation>
+  /** 已结算的中期目标记录（key = `${faction}:${goalId}`）；可选，缺字段视为空记录 */
+  goalResolutions?: Record<string, GoalResolutionRecord>
 }
 
 /** 同步事务结果：成功时带本批事件与延后提示；失败时世界与日志保持调用前原样。 */
@@ -442,6 +465,8 @@ export const useGameStore = defineStore('game', () => {
   const turnSnapshots = ref<TurnSnapshot[]>([])
   /** 已解锁里程碑（dateAdvance 分支判定） */
   const milestonesUnlocked = ref<Record<string, MilestoneRecord>>({})
+  /** 已结算的中期目标（goalResolved 分支写入，重放自动重建） */
+  const goalResolutions = ref<Record<string, GoalResolutionRecord>>({})
   /** 玩家累计占城数（capture 分支计数，重放自动重建） */
   const playerCaptures = ref(0)
   /** 玩家胜仗数 / 会战胜场数 / 鏖战胜场数（battleEnd 分支计数，重放自动重建） */
@@ -821,6 +846,7 @@ export const useGameStore = defineStore('game', () => {
     // 战纪派生态清零（读档重放时由 dateAdvance/capture/battleEnd 分支重建）
     turnSnapshots.value = []
     milestonesUnlocked.value = {}
+    goalResolutions.value = {}
     playerCaptures.value = 0
     playerVictories.value = 0
     playerMajorVictories.value = 0
@@ -893,6 +919,9 @@ export const useGameStore = defineStore('game', () => {
       factionGranary: factionGranaryMap,
       battles: battles.value.map((b) => ({ ...b, ...(b.route ? { route: [...b.route] } : {}) })),
       relations: Object.fromEntries(Object.entries(relations.value).map(([key, relation]) => [key, { ...relation }])),
+      goalResolutions: Object.fromEntries(
+        Object.entries(goalResolutions.value).map(([key, record]) => [key, { ...record }]),
+      ),
     }
   }
 
@@ -993,6 +1022,7 @@ export const useGameStore = defineStore('game', () => {
       case 'granaryChange':
       case 'economicTick':
       case 'pauseForPlayer':
+      case 'goalResolved':
         return { ok: true }
       case 'relationChange': {
         if (!e.a || !e.b) return { ok: false, reason: 'relationChange 需要 a 和 b 两个势力' }
@@ -1090,6 +1120,19 @@ export const useGameStore = defineStore('game', () => {
     }
     if (e.type === 'pauseForPlayer') {
       // 停点标记：不触碰世界态，仅落日志。是否「当前暂停中」由 pausedForPlayer 判据决定
+      return { ok: true }
+    }
+    if (e.type === 'goalResolved') {
+      // 只记录结算结果（不发钱）：奖惩由 kernel 分别以 treasuryChange / moraleChange 落库。
+      // 重放期间同样执行 → 读档后 goalResolutions 自动重建，无需存档字段。
+      goalResolutions.value = {
+        ...goalResolutions.value,
+        [goalResolutionKey(e.faction, e.goalId)]: {
+          outcome: e.outcome,
+          turn: e.turn,
+          date: e.date,
+        },
+      }
       return { ok: true }
     }
     if (e.type === 'actionSpent' || e.type === 'actionRefunded') {
@@ -1407,7 +1450,7 @@ export const useGameStore = defineStore('game', () => {
     cities, currentDate, currentFaction, playerName, activeFactions, battles, relations,
     treasury, granary, lastEconomy, telegrams, turnCount, scenarioProgress,
     fastWorldDomestic, actionSpent, actionKeys, diplomacyRecords, turnSnapshots,
-    milestonesUnlocked, playerCaptures, playerVictories, playerMajorVictories,
+    milestonesUnlocked, goalResolutions, playerCaptures, playerVictories, playerMajorVictories,
     playerBloodyVictories, gameOver, eventLog, loadedPendingTurn,
   }
   const copy = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T
@@ -1830,6 +1873,7 @@ export const useGameStore = defineStore('game', () => {
     // 战纪（成长轨迹，读档重放自动重建）
     turnSnapshots,
     milestonesUnlocked,
+    goalResolutions,
     playerCaptures,
     playerVictories,
     playerMajorVictories,

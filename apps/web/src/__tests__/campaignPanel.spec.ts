@@ -66,6 +66,20 @@ describe('campaign panel map draft handoff', () => {
     expect((wrapper.get('[aria-label="行军目标城"]').element as HTMLSelectElement).value).toBe('')
     wrapper.unmount()
   })
+  it('defaults the troop amount to every available troop of the source city', async () => {
+    const { store, a, b } = setup()
+    store.cities[a]!.troops = 7
+    store.cities[a]!.fieldForce = 2
+    store.cities[b]!.troops = 3
+    const wrapper = mount(CampaignPanel, { props: { visible: true }, global: { stubs } })
+    const input = () => wrapper.get('[aria-label="行军兵力"]').element as HTMLInputElement
+    // 默认把可派出的驻军全部派上（加上在外部队即本城全部兵力），而不是旧默认 1k
+    expect(input().value).toBe('7')
+    expect(input().max).toBe('7')
+    await wrapper.get('[aria-label="行军出发城"]').setValue(b)
+    expect(input().value).toBe('3')
+    wrapper.unmount()
+  })
   it('does not contain the obsolete in-dialog map-reselection entry buttons', async () => {
     const { a, b, scheduler } = setup()
     const wrapper = mount(CampaignPanel, {

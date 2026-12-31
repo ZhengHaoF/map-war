@@ -1,9 +1,18 @@
+import { mount } from '@vue/test-utils'
 import { beforeEach, describe, expect, it } from 'vitest'
+import ScenarioObjectivePanel from '@/components/ScenarioObjectivePanel.vue'
 import { useGameStore } from '@/stores/game'
 import { Owner } from '@/data/owners'
 import { SOUTHWEST_SCENARIO, BRIDGEHEAD_GB, REAR_GB } from '@/utils/scenarioObjective'
 import { buildStrategyContext } from '@/utils/strategyContext'
 import { nextTurnDate } from '@/utils/turnDate'
+import {
+  factionGoalId,
+  getFactionGoalDef,
+  goalDeadlineOf,
+  goalPenaltyOf,
+  goalRewardOf,
+} from '@/data/factionGoals'
 
 beforeEach(() => {
   const store = useGameStore()
@@ -157,5 +166,130 @@ describe('optional southwest objective', () => {
     expect(store.fastWorldDomestic).toBe(true)
     store.selectFaction(Owner.KMT)
     expect(start().ok).toBe(false)
+  })
+})
+
+
+describe('ScenarioObjectivePanel 战略目标三态', () => {
+  const stubs = {
+    GameModal: { template: '<div><slot /></div>' },
+    GameButton: { template: '<button><slot /></button>' },
+  }
+  const TAIYUAN = '156140100'
+  const SHIJIAZHUANG = '156130100'
+
+  function mountPanel() {
+    return mount(ScenarioObjectivePanel, {
+      props: { visible: true },
+      global: { stubs },
+    })
+  }
+
+  function deadlineOf(faction: Owner): number {
+    return goalDeadlineOf(getFactionGoalDef(faction)!)
+  }
+
+  function termsText(faction: Owner): string {
+    const def = getFactionGoalDef(faction)!
+    const reward = goalRewardOf(def)
+    const penalty = goalPenaltyOf(def)
+    return (
+      `达成：银 +${reward.treasury} 万、首都士气 +${reward.morale}；` +
+      `过期：银 -${penalty.treasury} 万、士气 -${penalty.morale}`
+    )
+  }
+
+  function resolveGoal(faction: Owner, outcome: 'completed' | 'expired'): void {
+    const store = useGameStore()
+    store.applyEvent({
+      type: 'goalResolved',
+      faction,
+      goalId: factionGoalId(faction),
+      outcome,
+      turn: store.turnCount,
+      date: store.currentDate,
+    })
+  }
+
+  it('进行中：显示期限剩余回合与奖惩行，剩余 >3 时不加警示 class', () => {
+    const store = useGameStore()
+    store.selectFaction(Owner.KMT)
+    const deadline = deadlineOf(Owner.KMT)
+    const remaining = deadline - store.turnCount
+
+    const wrapper = mountPanel()
+    const section = wrapper.get('.faction-goal')
+    const deadlineEl = section.get('.fg-deadline')
+    expect(deadlineEl.text()).toBe(`期限：第 ${deadline} 回合（剩余 ${remaining} 回合）`)
+    expect(deadlineEl.classes()).not.toContain('warn')
+    expect(deadlineEl.classes()).not.toContain('fg-deadline--expired')
+    expect(section.get('.fg-terms').text()).toBe(termsText(Owner.KMT))
+    expect(section.find('.fg-badge').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('剩余 ≤3 回合：期限元素带 warn 警示 class', () => {
+    const store = useGameStore()
+    store.selectFaction(Owner.KMT)
+    const deadline = deadlineOf(Owner.KMT)
+    store.turnCount = deadline - 3
+
+    const wrapper = mountPanel()
+    const deadlineEl = wrapper.get('.fg-deadline')
+    expect(deadlineEl.text()).toBe(`期限：第 ${deadline} 回合（剩余 3 回合）`)
+    expect(deadlineEl.classes()).toContain('warn')
+    wrapper.unmount()
+  })
+
+  it('已达成（结算记录）：显示已达成徽记，不出现剩余字样', () => {
+    const store = useGameStore()
+    store.selectFaction(Owner.KMT)
+    resolveGoal(Owner.KMT, 'completed')
+    const deadline = deadlineOf(Owner.KMT)
+
+    const wrapper = mountPanel()
+    const meta = wrapper.get('.fg-meta')
+    expect(meta.get('.fg-deadline').text()).toBe(`期限：第 ${deadline} 回合`)
+    expect(meta.get('.fg-deadline').classes()).not.toContain('warn')
+    expect(meta.text()).not.toContain('剩余')
+    const badge = meta.get('.fg-badge')
+    expect(badge.text()).toBe('已达成')
+    expect(badge.classes()).not.toContain('fg-badge--expired')
+    wrapper.unmount()
+  })
+
+  it('已达成（评估回退）：无结算记录但条件满足时同样显示已达成', () => {
+    const store = useGameStore()
+    store.selectFaction(Owner.SHX)
+    for (const city of Object.values(store.cities)) city.owner = Owner.NEUTRAL
+    store.cities[TAIYUAN]!.owner = Owner.SHX
+    store.cities[SHIJIAZHUANG]!.owner = Owner.SHX
+    store.cities[TAIYUAN]!.industry = 180
+    const deadline = deadlineOf(Owner.SHX)
+
+    const wrapper = mountPanel()
+    const meta = wrapper.get('.fg-meta')
+    expect(meta.get('.fg-deadline').text()).toBe(`期限：第 ${deadline} 回合`)
+    expect(meta.text()).not.toContain('剩余')
+    expect(meta.get('.fg-badge').text()).toBe('已达成')
+    wrapper.unmount()
+  })
+
+  it('已过期：显示已过期（第 N 回合）并带过期 class', () => {
+    const store = useGameStore()
+    store.selectFaction(Owner.KMT)
+    resolveGoal(Owner.KMT, 'expired')
+    const deadline = deadlineOf(Owner.KMT)
+
+    const wrapper = mountPanel()
+    const meta = wrapper.get('.fg-meta')
+    const deadlineEl = meta.get('.fg-deadline')
+    expect(deadlineEl.text()).toBe(`已过期（第 ${deadline} 回合）`)
+    expect(deadlineEl.classes()).toContain('fg-deadline--expired')
+    expect(meta.text()).not.toContain('剩余')
+    const badge = meta.get('.fg-badge')
+    expect(badge.text()).toBe('已过期')
+    expect(badge.classes()).toContain('fg-badge--expired')
+    wrapper.unmount()
   })
 })

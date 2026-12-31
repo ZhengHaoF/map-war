@@ -12,8 +12,19 @@
  *
  * 全部 gb 均取自 `chinaCities.seed.json` 的真实编码（由
  * `factionGoals.spec.ts` 对照 `useGameStore().cities` 逐一校验存在）。
+ *
+ * 期限与奖惩（W2a）：每条目标链带 `deadlineTurn`（自开局起算的回合数）与
+ * `reward` / `penalty`。缺省值来自 `data/gameConfig.ts` 的「十、势力中期目标」段，
+ * 个别势力可在自己的定义里覆盖（如小势力期限更长）。
  */
 import { Owner } from '@/data/owners'
+import {
+  GOAL_DEADLINE_TURNS,
+  GOAL_REWARD_TREASURY,
+  GOAL_REWARD_CAPITAL_MORALE,
+  GOAL_PENALTY_TREASURY,
+  GOAL_PENALTY_MORALE,
+} from '@/data/gameConfig'
 
 export type FactionGoalStepKind =
   | 'holdCity'
@@ -38,11 +49,64 @@ export interface FactionGoalStep {
   target?: number
 }
 
+/** 目标奖惩数额：treasury 单位万银（正数），morale 单位点（正数，施加于首都） */
+export interface FactionGoalTerms {
+  treasury?: number
+  morale?: number
+}
+
 export interface FactionGoalDef {
   faction: Owner
   title: string
   subtitle: string
   steps: FactionGoalStep[]
+  /** 期限（自开局起算的回合数）；缺省用 gameConfig.GOAL_DEADLINE_TURNS */
+  deadlineTurn?: number
+  /** 达成奖励；缺省用 gameConfig 默认奖惩（treasury 万银、morale 首都士气） */
+  reward?: Readonly<FactionGoalTerms>
+  /** 错失惩罚；缺省用 gameConfig 默认奖惩（treasury 万银、morale 首都士气） */
+  penalty?: Readonly<FactionGoalTerms>
+}
+
+/** 默认奖惩（集中取自 gameConfig；各势力可覆盖个别字段） */
+export const DEFAULT_FACTION_GOAL_REWARD: Readonly<Required<FactionGoalTerms>> = {
+  treasury: GOAL_REWARD_TREASURY,
+  morale: GOAL_REWARD_CAPITAL_MORALE,
+}
+export const DEFAULT_FACTION_GOAL_PENALTY: Readonly<Required<FactionGoalTerms>> = {
+  treasury: GOAL_PENALTY_TREASURY,
+  morale: GOAL_PENALTY_MORALE,
+}
+
+/** 某势力目标链的稳定 id（一势力仅一条中期目标链）：`${faction}-midterm` */
+export function factionGoalId(faction: Owner): string {
+  return `${faction}-midterm`
+}
+
+/** 结算记录键：`${faction}:${goalId}`（按目标粒度记录，未来一势力多目标时无需迁移） */
+export function goalResolutionKey(faction: Owner, goalId: string): string {
+  return `${faction}:${goalId}`
+}
+
+/** 目标定义的生效期限（回退 gameConfig 缺省值） */
+export function goalDeadlineOf(def: FactionGoalDef): number {
+  return def.deadlineTurn ?? GOAL_DEADLINE_TURNS
+}
+
+/** 目标定义的生效奖励（缺省字段逐个回退 gameConfig 缺省值） */
+export function goalRewardOf(def: FactionGoalDef): Required<FactionGoalTerms> {
+  return {
+    treasury: def.reward?.treasury ?? GOAL_REWARD_TREASURY,
+    morale: def.reward?.morale ?? GOAL_REWARD_CAPITAL_MORALE,
+  }
+}
+
+/** 目标定义的生效惩罚（缺省字段逐个回退 gameConfig 缺省值） */
+export function goalPenaltyOf(def: FactionGoalDef): Required<FactionGoalTerms> {
+  return {
+    treasury: def.penalty?.treasury ?? GOAL_PENALTY_TREASURY,
+    morale: def.penalty?.morale ?? GOAL_PENALTY_MORALE,
+  }
 }
 
 /**
@@ -55,6 +119,9 @@ export const FACTION_GOALS: Partial<Record<Owner, FactionGoalDef>> = {
     faction: Owner.KMT,
     title: '巩固首都 · 统一全国',
     subtitle: '攘外安内——先固南京，再扩版图、充盈国库',
+    deadlineTurn: 20,
+    reward: DEFAULT_FACTION_GOAL_REWARD,
+    penalty: DEFAULT_FACTION_GOAL_PENALTY,
     steps: [
       {
         id: 'kmt-hold-nanjing',
@@ -83,6 +150,9 @@ export const FACTION_GOALS: Partial<Record<Owner, FactionGoalDef>> = {
     faction: Owner.CCP,
     title: '星火燎原 · 赣南为根',
     subtitle: '第三次围剿在即——守住赣南苏区，扩军并向湘闽边区突围',
+    deadlineTurn: 24,
+    reward: DEFAULT_FACTION_GOAL_REWARD,
+    penalty: DEFAULT_FACTION_GOAL_PENALTY,
     steps: [
       {
         id: 'ccp-hold-ganzhou',
@@ -111,6 +181,9 @@ export const FACTION_GOALS: Partial<Record<Owner, FactionGoalDef>> = {
     faction: Owner.JPN,
     title: '南满为先 · 满洲门户',
     subtitle: '关东军盘踞南满——先握大连航路，再图沈阳兵工厂与满洲全境',
+    deadlineTurn: 20,
+    reward: DEFAULT_FACTION_GOAL_REWARD,
+    penalty: DEFAULT_FACTION_GOAL_PENALTY,
     steps: [
       {
         id: 'jpn-hold-dalian',
@@ -139,6 +212,9 @@ export const FACTION_GOALS: Partial<Record<Owner, FactionGoalDef>> = {
     faction: Owner.NEA,
     title: '保境安民 · 东北防务',
     subtitle: '少帅坐镇沈阳——守住兵工厂、扩充军工并整军备战',
+    deadlineTurn: 22,
+    reward: DEFAULT_FACTION_GOAL_REWARD,
+    penalty: DEFAULT_FACTION_GOAL_PENALTY,
     steps: [
       {
         id: 'nea-hold-shenyang',
@@ -167,6 +243,9 @@ export const FACTION_GOALS: Partial<Record<Owner, FactionGoalDef>> = {
     faction: Owner.SHX,
     title: '持重守成 · 晋地为本',
     subtitle: '阎锡山经营山西二十年——坐镇太原、晋阳实业，并争河北陕西门户',
+    deadlineTurn: 22,
+    reward: DEFAULT_FACTION_GOAL_REWARD,
+    penalty: DEFAULT_FACTION_GOAL_PENALTY,
     steps: [
       {
         id: 'shx-hold-taiyuan',
@@ -195,6 +274,9 @@ export const FACTION_GOALS: Partial<Record<Owner, FactionGoalDef>> = {
     faction: Owner.GXC,
     title: '桂军精锐 · 志在天下',
     subtitle: '李白治桂——立足南宁、精养劲旅，再谋广州或长沙这一中原门户',
+    deadlineTurn: 22,
+    reward: DEFAULT_FACTION_GOAL_REWARD,
+    penalty: DEFAULT_FACTION_GOAL_PENALTY,
     steps: [
       {
         id: 'gxc-hold-nanning',
@@ -223,6 +305,9 @@ export const FACTION_GOALS: Partial<Record<Owner, FactionGoalDef>> = {
     faction: Owner.SCC,
     title: '天府之国 · 先统巴蜀',
     subtitle: '川军派系林立——先底定成都，经宜宾东进重庆，并连通全川补给',
+    deadlineTurn: 24,
+    reward: DEFAULT_FACTION_GOAL_REWARD,
+    penalty: DEFAULT_FACTION_GOAL_PENALTY,
     steps: [
       {
         id: 'scc-hold-chengdu',
@@ -251,6 +336,9 @@ export const FACTION_GOALS: Partial<Record<Owner, FactionGoalDef>> = {
     faction: Owner.MA,
     title: '马刀所向 · 西北纵横',
     subtitle: '马家军纵横甘宁青——根本西宁、联通甘宁要地，再壮大骑兵',
+    deadlineTurn: 24,
+    reward: DEFAULT_FACTION_GOAL_REWARD,
+    penalty: DEFAULT_FACTION_GOAL_PENALTY,
     steps: [
       {
         id: 'ma-hold-xining',
@@ -279,6 +367,9 @@ export const FACTION_GOALS: Partial<Record<Owner, FactionGoalDef>> = {
     faction: Owner.XJ,
     title: '西域守成 · 迪化为枢',
     subtitle: '新疆地广人稀、防务空虚——坐镇迪化，巩固南北疆并安抚边防士气',
+    deadlineTurn: 24,
+    reward: DEFAULT_FACTION_GOAL_REWARD,
+    penalty: DEFAULT_FACTION_GOAL_PENALTY,
     steps: [
       {
         id: 'xj-hold-urumqi',
@@ -307,6 +398,9 @@ export const FACTION_GOALS: Partial<Record<Owner, FactionGoalDef>> = {
     faction: Owner.TIB,
     title: '凭险自守 · 雪域为屏',
     subtitle: '西藏政教合一、凭天险自守——守住拉萨，向康区进取并整饬藏军',
+    deadlineTurn: 24,
+    reward: DEFAULT_FACTION_GOAL_REWARD,
+    penalty: DEFAULT_FACTION_GOAL_PENALTY,
     steps: [
       {
         id: 'tib-hold-lhasa',
@@ -335,6 +429,9 @@ export const FACTION_GOALS: Partial<Record<Owner, FactionGoalDef>> = {
     faction: Owner.YUN,
     title: '滇越为屏 · 金沙江防线',
     subtitle: '龙云南镇——坐镇昆明、守住昭通北门，并让全滇补给通畅',
+    deadlineTurn: 24,
+    reward: DEFAULT_FACTION_GOAL_REWARD,
+    penalty: DEFAULT_FACTION_GOAL_PENALTY,
     steps: [
       {
         id: 'yun-hold-kunming',
@@ -363,6 +460,9 @@ export const FACTION_GOALS: Partial<Record<Owner, FactionGoalDef>> = {
     faction: Owner.GUI,
     title: '黔中自保 · 整军经武',
     subtitle: '黔军粮饷两缺——守住贵阳、扩充兵员并整饬士气，稳住西南咽喉',
+    deadlineTurn: 24,
+    reward: DEFAULT_FACTION_GOAL_REWARD,
+    penalty: DEFAULT_FACTION_GOAL_PENALTY,
     steps: [
       {
         id: 'gui-hold-guiyang',
@@ -395,4 +495,14 @@ export const FACTION_GOAL_DEFS: Partial<Record<Owner, FactionGoalDef>> = FACTION
 /** 按势力取中期战略目标；NEUTRAL 或未入表的势力返回 undefined。 */
 export function getFactionGoalDef(faction: Owner): FactionGoalDef | undefined {
   return FACTION_GOALS[faction]
+}
+
+/** 按 goalId 反查目标标题（事件文案用）；兼容直接传势力代码；未知 goalId 返回 undefined */
+export function getFactionGoalTitleByGoalId(goalId: string): string | undefined {
+  for (const def of Object.values(FACTION_GOALS)) {
+    if (def && (factionGoalId(def.faction) === goalId || def.faction === (goalId as Owner))) {
+      return def.title
+    }
+  }
+  return undefined
 }

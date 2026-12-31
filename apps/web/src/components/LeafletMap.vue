@@ -48,14 +48,6 @@
           <component :is="ICONS['brain']" :size="16" />
           指挥
         </GameButton>
-        <GameButton
-          tooltip="查看行军路线与可进攻目标"
-          :active="campaignVisible || mapCommand.picking.value"
-          @click="beginMapCommand('battle')"
-        >
-          <component :is="ICONS['crosshair']" :size="16" />
-          前线
-        </GameButton>
         <GameButton :disabled="commandBusy || !useGameStore().currentFaction" :active="mapCommand.phase.value !== 'idle' && mapCommand.draft.value.kind === 'battle'" tooltip="地图选择出发城与敌城 · A" @click="beginMapCommand('battle')">
           <component :is="ICONS['sword']" :size="16" />进攻
         </GameButton>
@@ -287,14 +279,36 @@
         :closable="true"
         @close="saveModalVisible = false"
       />
-      <!-- 读取模态 -->
+      <!-- 读取模态：另起新局需二次确认（未保存进度会丢），确认后回到择势 -->
       <SaveSelectorModal
         :visible="loadModalVisible"
         mode="load"
         :closable="true"
         @load="onLoadGame"
+        @new-game="requestNewGame"
         @close="loadModalVisible = false"
       />
+      <GameModal
+        class="map-ui"
+        :visible="newGameConfirmVisible"
+        title="另起新局"
+        width="380px"
+        :z-index="11000"
+        variant="parchment"
+        @close="newGameConfirmVisible = false"
+      >
+        <div class="new-game-confirm">
+          <p class="ngc-text">
+            另起新局将重置当前世界：本局未保存的进度（城池归属、银粮、战报与回合断点）都会丢失，无法撤回。
+          </p>
+          <div class="ngc-actions">
+            <GameButton parchment danger data-testid="new-game-confirm" @click="confirmNewGame">
+              确认另起新局
+            </GameButton>
+            <GameButton parchment @click="newGameConfirmVisible = false">取消</GameButton>
+          </div>
+        </div>
+      </GameModal>
       <GameModal
         class="map-ui"
         :visible="battleListVisible"
@@ -478,6 +492,7 @@
               {{ peaceIndemnityText }}
             </div>
             <div v-if="peaceState.outcome.final" class="peace-final-hint">此为对方最终报价</div>
+            <div class="peace-truce-hint">议和后双方停战 {{ TRUCE_DAYS }} 日（期内不得再开战）</div>
             <!-- 还价输入（可还价时显示） -->
             <div v-if="canCounter" class="peace-counter">
               <input
@@ -565,6 +580,8 @@
       </div>
     </div>
     <PlayerAiPanel :visible="commandVisible" @close="commandVisible = false" @open-objective="objectiveVisible = true" />
+    <!-- 常驻状态栏：银仓/粮仓/行动点 + 结束回合，免开指挥面板也能看到基本盘面 -->
+    <StatusBar v-if="!introSession" class="map-ui" />
     <ScenarioObjectivePanel :visible="objectiveVisible" @close="objectiveVisible = false" />
     <CampaignPanel
       :visible="campaignVisible"
@@ -649,6 +666,7 @@ import AdvisorPanel from '@/components/AdvisorPanel.vue'
 import DiplomacyPanel from '@/components/DiplomacyPanel.vue'
 import TurnSummaryModal from '@/components/TurnSummaryModal.vue'
 import PlayerStatusPanel from '@/components/PlayerStatusPanel.vue'
+import StatusBar from '@/components/StatusBar.vue'
 import ChroniclePanel from '@/components/ChroniclePanel.vue'
 import FactionDebugPanel from '@/components/FactionDebugPanel.vue'
 import InfoTable from '@/components/ui/InfoTable.vue'
@@ -707,6 +725,8 @@ import { clamp01, easeOutBack } from '@/utils/intro/introTimeline'
 import { judgeRetreat, negotiatePeace, type PeaceResult } from '@/utils/ai'
 import { useSaveGame } from '@/composables/useSaveGame'
 import { useToast } from '@/composables/useToast'
+import { planFieldPeace } from '@/utils/diplomacy'
+import { TRUCE_DAYS } from '@/data/gameConfig'
 import { useDiplomacyBus } from '@/composables/useDiplomacyBus'
 import { useAgentKernel } from '@/composables/useAgentKernel'
 import { useMapCommand, isMapCommandShortcut, MAP_COMMAND_CANDIDATE_COLOR, type MapCommandDraft, type MapCommandKind } from '@/composables/useMapCommand'
@@ -716,7 +736,7 @@ import { aiRequestsPending } from '@/composables/useAiChat'
 /** 开发构建标志：AI 调试面板仅在 dev 下挂载，不进生产包。 */
 const isDev = import.meta.env.DEV
 
-const { loadGame } = useSaveGame()
+const { loadGame, startNewGame } = useSaveGame()
 
 const ICONS: Record<string, Component> = {
   'stack-2': IconStack2,
@@ -993,6 +1013,8 @@ const eventLogPanelVisible = ref(false)
 const chronicleVisible = ref(false)
 const saveModalVisible = ref(false)
 const loadModalVisible = ref(false)
+/** 「另起新局」二次确认弹窗（未保存进度会丢，不能一键就重置） */
+const newGameConfirmVisible = ref(false)
 const battleList = computed(() => useGameStore().battles)
 
 /** 按守方城市分组的战斗列表（同一守方城市的多场攻方合并为一张卡片） */
@@ -1981,26 +2003,55 @@ async function onPeaceCounter(): Promise<void> {
   }
 }
 
-/** 接受当前条件：转移赔款 + 批量停战 */
-function onPeaceAccept(): void {
+/** 接受当前条件：先停火，再赔款 + 城下之盟（停战期）；任何一步失败则不改关系 */
+async function onPeaceAccept(): Promise<void> {
   const s = peaceState.value
   const store = useGameStore()
   const me = store.currentFaction
   if (!s || !s.outcome || !me) return
-  const ind = s.outcome.indemnity
-  // 赔款双向转移（正=玩家付出；扣成负数由经济系统欠饷机制承接，不阻断议和）
-  if (ind !== 0) {
-    store.applyEvent({ type: 'treasuryChange', faction: me, delta: -ind, reason: '议和赔款' })
-    store.applyEvent({ type: 'treasuryChange', faction: s.foe, delta: ind, reason: '议和受款' })
-  }
-  peaceVisible.value = false
+  const outcome = s.outcome
+  // 重入护栏：异步停火期间隐藏「接受条件」按钮，避免重复落地
+  s.busy = true
+  // 停火先落地：任一条战线未能停战 → 不赔款、不改关系
   for (const id of s.battleIds) {
-    executeOrder(
-      { order: 'stopBattle', id, reason: 'peace', text: s.outcome.narrative },
+    const r = await executeOrder(
+      { order: 'stopBattle', id, reason: 'peace', text: outcome.narrative },
       { authority: 'system' },
     )
+    if (!r.ok) {
+      s.busy = false
+      useToast().push({
+        icon: 'flag',
+        tone: 'cinnabar',
+        title: '议和未成',
+        text: '停火未能执行，和约作废',
+      })
+      return
+    }
   }
+  // 赔款与城下之盟同一事务：任一被拒则整批作废，关系仍是 war
+  const plan = planFieldPeace(me, s.foe, outcome.indemnity, store.currentDate)
+  if (!store.applyEvents(plan.events).ok) {
+    s.busy = false
+    useToast().push({
+      icon: 'flag',
+      tone: 'cinnabar',
+      title: '议和未成',
+      text: '赔款未能执行，和约作废',
+    })
+    return
+  }
+  const foeLabel = (OWNER_LABELS as Record<string, string>)[s.foe] ?? s.foe
+  peaceVisible.value = false
   peaceState.value = null
+  useToast().push({
+    icon: 'affiliate',
+    tone: 'neutral',
+    title: '议和',
+    text: plan.truceUntil
+      ? `与${foeLabel}罢兵，停战至 ${plan.truceUntil}`
+      : `与${foeLabel}罢兵言和`,
+  })
 }
 
 /** 拒绝 / 谈判破裂：关弹窗，战斗继续 */
@@ -2022,6 +2073,19 @@ function onLoadGame(slot: string): void {
   // 读档后恢复进行中的外交协商 session（若存在）
   const bus = useDiplomacyBus()
   bus.recoverSession()
+}
+
+/** 读取弹窗「另起新局」：先二次确认，确认后再真正重置世界 */
+function requestNewGame(): void {
+  loadModalVisible.value = false
+  newGameConfirmVisible.value = true
+}
+
+/** 确认另起新局：走 useSaveGame.startNewGame（GameOverModal「重新开始」同一条重置路径），
+ *  重置后当前势力变空，App.vue 的择势面板会自动出现。 */
+function confirmNewGame(): void {
+  newGameConfirmVisible.value = false
+  startNewGame()
 }
 
 // ─── 战况面板辅助（实时读取 store 城市态，随每回合结算自动刷新）───
@@ -3594,6 +3658,27 @@ onUnmounted(() => {
   color: var(--ink-mid);
 }
 
+/* 「另起新局」二次确认：文案说清丢什么，两个按钮横排在徽章风纸面上 */
+.new-game-confirm {
+  padding: 14px;
+  color: var(--ink);
+  font-family: var(--font-kai);
+  font-size: 13px;
+}
+
+.ngc-text {
+  line-height: 1.8;
+  color: var(--ink-deep);
+}
+
+.ngc-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  justify-content: flex-end;
+  margin-top: 14px;
+}
+
 .disclaimer-content p {
   margin: 0 0 10px;
   line-height: 1.7;
@@ -4303,6 +4388,14 @@ body.intro-active .battle-card {
   align-items: center;
   gap: 8px;
   margin-bottom: 14px;
+}
+
+.peace-truce-hint {
+  font-size: 12px;
+  color: var(--ink-soft, #7a5c38);
+  text-align: center;
+  letter-spacing: 1px;
+  margin-bottom: 12px;
 }
 
 .peace-input {

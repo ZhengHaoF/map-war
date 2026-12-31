@@ -19,7 +19,7 @@
  */
 
 import { computed, ref, toRaw, watch } from 'vue'
-import { useGameStore, type GameEvent } from '@/stores/game'
+import { useGameStore, type CityState, type GameEvent } from '@/stores/game'
 import { normalizeCommsFrom } from '@/utils/commsEntity'
 import { useGameScheduler, type QueuedOrder } from '@/composables/useGameScheduler'
 import { classifyFactions } from '@/utils/aiClassify'
@@ -43,6 +43,8 @@ import { isRoutineEvent } from '@/utils/eventDescribe'
 
 import { useDiplomacyBus } from '@/composables/useDiplomacyBus'
 import { AI_TELEGRAMS_PER_TURN, RULE_AI_ENABLED, RULE_AI_MAX_TROOPS_K, RULE_AI_MAX_CITIES,
+  RULE_AI_MAX_ORDERS_PER_TURN, RULE_AI_MAX_NEW_BATTLES_PER_TURN,
+  LLM_FAILURE_RULE_FALLBACK,
   LLM_MAX_RETRIES, WORLD_AI_DEADLINE_MS, WORLD_AI_ATTEMPT_TIMEOUT_MS } from '@/data/gameConfig'
 import type { LlmControlOpts } from '@/composables/useLlmClient'
 import { AiWaitError, aiFailureReason, throwIfAiAborted, withAiAbort } from '@/utils/aiWait'
@@ -50,6 +52,17 @@ import { defaultWorldSettle } from '@/utils/ai/worldAi'
 import { nextTurnDate } from '@/utils/turnDate'
 import { isPendingTurnSnapshot } from '@/utils/saveValidation'
 import { decideRuleMinorFactions } from '@/utils/ruleAi'
+import { buildFactionInitiative } from '@/utils/factionInitiative'
+import { checkLiveOrder, type ExecutionContext } from '@/utils/gameplayRules'
+import { describeOrder } from '@/utils/orderText'
+import { evaluateFactionGoals } from '@/utils/factionGoals'
+import {
+  factionGoalId,
+  getFactionGoalDef,
+  goalPenaltyOf,
+  goalResolutionKey,
+  goalRewardOf,
+} from '@/data/factionGoals'
 
 // ─── 模块级单例 ───
 const loading = ref(false)
@@ -202,8 +215,11 @@ function sanitizeEntries(value: unknown): QueuedOrder[] | null {
     if (ctx.actor !== undefined && !OWNERS.has(ctx.actor)) return null
     if (ctx.authority === 'faction' && !ctx.actor) return null
     if (ctx.presentation !== undefined && ctx.presentation !== 'fast' && ctx.presentation !== 'full') return null
+    // 兜底标记是纯展示提示（无任何权限含义），存档往返时保留，恢复后的展示仍能标注「规则兜底」
+    const fallbackTag = (ctx as ExecutionContext & RuleFallbackContext).fallback === 'rule'
+      ? { ...RULE_FALLBACK_TAG } : {}
     out.push({ order: JSON.parse(JSON.stringify(order)) as GameOrder,
-      context: { authority: ctx.authority, actor: ctx.actor, presentation: ctx.presentation } })
+      context: { authority: ctx.authority, actor: ctx.actor, presentation: ctx.presentation, ...fallbackTag } })
   }
   return out
 }
@@ -310,7 +326,8 @@ function finishTask(session: TurnSession, id: string, outcome: Pick<AiStatus, 's
 }
 async function trackedTask<T>(session: TurnSession, id: string,
   invoke: (control: LlmControlOpts) => Promise<T>,
-  outcomeOf: (result: T) => Pick<AiStatus, 'status' | 'reason'>): Promise<T> {
+  outcomeOf: (result: T) => Pick<AiStatus, 'status' | 'reason'>,
+  pending?: PendingAiStatus): Promise<T> {
   const row = worldAiTasks.value.find(task => task.id === id)!
   try {
     const result = await withAiAbort(() => {
@@ -321,15 +338,98 @@ async function trackedTask<T>(session: TurnSession, id: string,
     ensureCurrent(session)
     const outcome = outcomeOf(result)
     finishTask(session, id, outcome)
-    useGameStore().applyEvent({ type: 'aiStatus', phase: row.phase, factions: row.factions, ...outcome })
+    reportAiStatus(row, outcome, pending)
     return result
   } catch (error) {
     ensureCurrent(session)
     const outcome = { status: 'failed' as const, reason: aiFailureReason(error) }
     finishTask(session, id, outcome)
-    useGameStore().applyEvent({ type: 'aiStatus', phase: row.phase, factions: row.factions, ...outcome })
+    reportAiStatus(row, outcome, pending)
     throw error
   }
+}
+
+/**
+ * 落账一条 aiStatus；给了 pending 槽位则先不写事件，由调用方在兜底判定后统一写入。
+ * 好处：一次写入就能写出「模型失败，已按规则兜底执行 N 条」，不会先写「决策缺失」再补一条矛盾记录。
+ */
+function reportAiStatus(row: WorldAiTask, outcome: Pick<AiStatus, 'status' | 'reason'>,
+  pending?: PendingAiStatus): void {
+  if (pending) {
+    pending.outcome = outcome
+    return
+  }
+  useGameStore().applyEvent({ type: 'aiStatus', phase: row.phase, factions: row.factions, ...outcome })
+}
+
+/** 每回合每势力的规则兜底上限；全局总量另受 RULE_AI_MAX_ORDERS_PER_TURN 约束（battle 占 1 条）。 */
+const RULE_FALLBACK_MAX_ORDERS_PER_FACTION = 2
+
+/**
+ * 执行上下文的展示标记（不改 ExecutionContext 契约，仅作运行时提示）：
+ * 带此标记的指令是模型失败后由本地规则补发的。执行/回执侧不需特殊处理（仍走 executeOrder 全量重验），
+ * 「规则兜底」文案由同回合 aiStatus 的 fallback / fallbackLabels 与进度横幅的兜底任务行展示。
+ */
+type RuleFallbackContext = { fallback?: 'rule' }
+const RULE_FALLBACK_TAG: RuleFallbackContext = { fallback: 'rule' }
+
+/**
+ * 推迟落账的 aiStatus：兜底判定后才能写出最终文案（含兜底条数与指令摘要）。
+ * 顺序即创建顺序（related 势力按分类顺序、最后是批量），保证事件日志稳定可重放。
+ */
+interface PendingAiStatus {
+  phase: AiStatus['phase']
+  factions: Owner[]
+  outcome: Pick<AiStatus, 'status' | 'reason'>
+  fallback?: number
+  fallbackLabels?: string[]
+}
+
+/** 兜底预算（全回合共享）：指令总量 ≤ RULE_AI_MAX_ORDERS_PER_TURN，新战斗 ≤ RULE_AI_MAX_NEW_BATTLES_PER_TURN。 */
+interface RuleFallbackBudget { orders: number; battles: number }
+
+/**
+ * 只有「模型侧的失败」才兜底：request / format / timeout / missing。
+ * - filtered（部分指令被预检拒绝）与 empty（合法空计划）都是模型正常返回，绝不介入；
+ * - cancelled 是玩家主动点「停止等待」，保持「按已有结果结算」的既有语义，不补发指令。
+ */
+function needsRuleFallback(outcome: Pick<AiStatus, 'status' | 'reason'>): boolean {
+  if (outcome.status !== 'failed') return false
+  const reason = outcome.reason
+  return reason === 'request' || reason === 'format' || reason === 'timeout' || reason === 'missing'
+}
+
+/**
+ * 取一条兜底指令入账（预算与预检：兜底必须走与模型指令相同的门卫）。
+ * 返回是否入账。
+ */
+function takeFallbackOrder(order: GameOrder, actor: Owner, budget: RuleFallbackBudget): boolean {
+  if (budget.orders <= 0) return false
+  const isBattle = order.order === 'battle'
+  if (isBattle && budget.battles <= 0) return false
+  // buildFactionInitiative / ruleAi 已做过预检，这里在真正入队前再验一次，防状态漂移
+  if (!checkLiveOrder(order, { authority: 'faction', actor }).ok) return false
+  budget.orders--
+  if (isBattle) budget.battles--
+  return true
+}
+
+/**
+ * 模型失败时用势力建议器（已通过 checkLiveOrder 预检、按行动点封顶的 examples）补发指令：
+ * 每势力至多 2 条，其中 battle 至多 1 条（全局新战斗亦受 RULE_AI_MAX_NEW_BATTLES_PER_TURN 约束）。
+ */
+function fallbackOrdersFor(faction: Owner, budget: RuleFallbackBudget): GameOrder[] {
+  const picked: GameOrder[] = []
+  let battles = 1
+  for (const order of buildFactionInitiative(faction).examples) {
+    if (picked.length >= RULE_FALLBACK_MAX_ORDERS_PER_FACTION || budget.orders <= 0) break
+    const isBattle = order.order === 'battle'
+    if (isBattle && (battles <= 0 || !budget.battles)) continue
+    if (!takeFallbackOrder(order, faction, budget)) continue
+    if (isBattle) battles--
+    picked.push(order)
+  }
+  return picked
 }
 
 /** 调用专属政权 AI，返回通过结构 + 战略校验的 GameOrder[] + 可选电报 + 可选外交提案。 */
@@ -417,6 +517,107 @@ async function invokeWorldAISettle(currentDate: string, control: LlmControlOpts)
 }
 
 // ─── 公开 API ───
+
+/**
+ * 找出势力的「首都」用于目标奖惩的士气变动：取其拥有城市中 cityLevel 最高者，
+ * 同值取 gb 字典序最小者（确定性，重放结果一致）。无城则返回 null。
+ */
+function findFactionCapital(
+  cities: Record<string, CityState>,
+  faction: Owner,
+): CityState | null {
+  let best: CityState | null = null
+  for (const city of Object.values(cities)) {
+    if (city.owner !== faction) continue
+    if (
+      !best ||
+      city.cityLevel > best.cityLevel ||
+      (city.cityLevel === best.cityLevel && city.gb < best.gb)
+    )
+      best = city
+  }
+  return best
+}
+
+/**
+ * 势力中期目标结算（在 P0 经济结算之后、日期推进之前；奖惩经 applyEvent 落 eventLog）。
+ *
+ * 幂等设计：以 `goalResolutions` 记录（key = `${faction}:${goalId}`）为唯一判据，
+ * 该记录只由 `goalResolved` reducer 写入、随事件重放重建。因此：
+ * - 同一回合重复调用 / 断点重试，已有记录即跳过；
+ * - 读档重放只重放事件、不重新判定，不会二次发奖；
+ * - 每个势力每回合至多完成/过期其中一种，各一条记录。
+ * 玩家与 AI 势力同样结算。
+ */
+function settleFactionGoals(): void {
+  const store = useGameStore()
+  const turn = store.turnCount
+  const date = store.currentDate
+  for (const faction of store.activeFactions) {
+    if (faction === Owner.NEUTRAL) continue
+    const def = getFactionGoalDef(faction)
+    if (!def) continue
+    const evaluation = evaluateFactionGoals(
+      faction,
+      store.cities,
+      turn,
+      store.getTreasury(faction),
+      store.goalResolutions,
+    )
+    if (!evaluation || evaluation.resolved) continue
+    const outcome = evaluation.completed ? 'completed' : evaluation.expired ? 'expired' : null
+    if (!outcome) continue
+    const goalId = factionGoalId(faction)
+    // 双重校验：记录已存在则跳过（evaluation.resolved 已覆盖，这里防御并发/异常写入）
+    if (store.goalResolutions[goalResolutionKey(faction, goalId)]) continue
+    const capital = findFactionCapital(store.cities, faction)
+    if (outcome === 'completed') {
+      const reward = goalRewardOf(def)
+      if (reward.treasury > 0) {
+        store.applyEvent({
+          type: 'treasuryChange',
+          faction,
+          delta: reward.treasury,
+          reason: '达成中期目标',
+        })
+      }
+      if (capital && reward.morale > 0) {
+        store.applyEvent({ type: 'moraleChange', targetGb: capital.gb, delta: reward.morale })
+      }
+      store.applyEvent({
+        type: 'goalResolved',
+        faction,
+        goalId,
+        outcome,
+        turn,
+        date,
+        rewardText: `获银 ${reward.treasury} 万、首都士气 +${reward.morale}`,
+      })
+    } else {
+      const penalty = goalPenaltyOf(def)
+      if (penalty.treasury > 0) {
+        store.applyEvent({
+          type: 'treasuryChange',
+          faction,
+          delta: -penalty.treasury,
+          reason: '错失中期目标',
+        })
+      }
+      if (capital && penalty.morale > 0) {
+        store.applyEvent({ type: 'moraleChange', targetGb: capital.gb, delta: -penalty.morale })
+      }
+      store.applyEvent({
+        type: 'goalResolved',
+        faction,
+        goalId,
+        outcome,
+        turn,
+        date,
+        rewardText: `银库 -${penalty.treasury}、士气受损`,
+      })
+    }
+  }
+}
 
 /**
  * P0 经济结算：每回合开局先算各势力收支（本地确定性公式，零 LLM）。
@@ -631,6 +832,7 @@ async function performWorldTurn(session: TurnSession, turn: TurnProgress,
     turn.ownership = { ...store.ownership }
     turnSummaryOwnership.value = { ...turn.ownership }
     if (taxedThisDate() < 0) runEconomicTick()
+    settleFactionGoals()
     anchorProgress(turn)
     turn.stage = 'ai'
   }
@@ -783,6 +985,9 @@ async function collectWorldDecisions(session: TurnSession): Promise<QueuedOrder[
   // 1. related（与玩家互动/外交紧张）→ 各自专属政权 AI（LLM）；
   // 2. unrelated 中的「规则池」（体量小：兵力 ≤ MAX_TROOPS 且城数 ≤ MAX_CITIES）→ 规则 AI 零成本；
   // 3. unrelated 中的「大国池」（如 KMT/NEA/SCC 未由玩家扮演时）→ 世界 AI 批量（LLM，保留叙事质量）。
+  // 另外（LLM_FAILURE_RULE_FALLBACK）：1 / 3 的模型请求失败时用规则兜底补发少量指令；
+  // 这是对 docs/ai-fallback-and-load-boundary.md 「不新增规则型敌方 AI」的有意收窄修订：
+  // 模型正常返回（含合法的空计划）时完全不介入，仍由模型决策。
   phase.value = 'ai'
   progressText('政权 AI 决策中…')
   startWaitDeadline(session)
@@ -793,19 +998,26 @@ async function collectWorldDecisions(session: TurnSession): Promise<QueuedOrder[
     promise: Promise<FactionDecision>
   }[] = []
   const batchPromises: Promise<FactionDecision>[] = []
+  // 逐任务的 aiStatus 先不落账：兜底判定后才能写出最终文案（见 PendingAiStatus）
+  const statusLedger: PendingAiStatus[] = []
+  const factionStatus = new Map<Owner, PendingAiStatus>()
 
   for (const f of related) {
     const ctx = buildFactionContext(f)
     const id = `faction:${f}`
     addTask(id, OWNER_LABELS[f] ?? f, 'faction', [f])
+    const pending: PendingAiStatus = { phase: 'faction', factions: [f], outcome: { status: 'empty' } }
+    statusLedger.push(pending)
+    factionStatus.set(f, pending)
     factionPromises.push({ faction: f, promise: trackedTask(session, id,
       control => invokeFactionAI(f, ctx, control),
-      result => result.decisionStatus ?? { status: result.orders.length ? 'ok' : 'empty' }) })
+      result => result.decisionStatus ?? { status: result.orders.length ? 'ok' : 'empty' }, pending) })
   }
 
   // 规则池分流（确定性零 LLM）
   let ruleFactions: Owner[] = []
   let llmMinor: Owner[] = []
+  let pendingBatch: PendingAiStatus | null = null
   if (unrelated.length > 0) {
     if (RULE_AI_ENABLED) {
       ruleFactions = unrelated.filter((f) => {
@@ -820,8 +1032,11 @@ async function collectWorldDecisions(session: TurnSession): Promise<QueuedOrder[
     if (llmMinor.length > 0) {
       const ctx = buildMinorContext(llmMinor)
       addTask('batch', `世界批量（${llmMinor.length} 家）`, 'batch', llmMinor)
+      const slot: PendingAiStatus = { phase: 'batch', factions: [...llmMinor], outcome: { status: 'empty' } }
+      pendingBatch = slot
+      statusLedger.push(slot)
       batchPromises.push(trackedTask(session, 'batch', control => invokeWorldAIBatch(ctx, control),
-        result => result.decisionStatus!))
+        result => result.decisionStatus!, slot))
     }
   }
   const ruleDecisions = RULE_AI_ENABLED && ruleFactions.length > 0 ? decideRuleMinorFactions(ruleFactions) : []
@@ -838,39 +1053,53 @@ async function collectWorldDecisions(session: TurnSession): Promise<QueuedOrder[
   let playerDiplomacyProposed = false
   const diplomacyBus = useDiplomacyBus()
 
+  // 兜底预算：全回合兜底合计 ≤ RULE_AI_MAX_ORDERS_PER_TURN 条，新战斗 ≤ RULE_AI_MAX_NEW_BATTLES_PER_TURN 场
+  const fallbackBudget: RuleFallbackBudget = { orders: RULE_AI_MAX_ORDERS_PER_TURN,
+    battles: RULE_AI_MAX_NEW_BATTLES_PER_TURN }
+
   factionResults.forEach((r, i) => {
-    if (r.status !== 'fulfilled') return
-    const { orders, telegram, diplomaticProposal } = r.value
     const faction = factionPromises[i].faction
-    for (const order of orders)
-      entries.push({ order, context: { authority: 'faction', actor: faction, presentation } })
-    // 电报：软上限每回合 2 封
-    if (telegram && telegramCount < MAX_TELEGRAMS_PER_TURN) {
-      store.pushTelegram({
-        gameDate: snap.currentDate,
-        from: faction,
-        to: 'PLAYER',
-        content: telegram,
-        channel: 'direct',
-        turn: store.turnCount,
-        leaderName: OWNER_DETAILS[faction]?.leader,
-      })
-      telegramCount++
-    }
-    // 外交提案（对玩家每回合至多一份）
-    if (diplomaticProposal && diplomaticProposal.target) {
-      const toPlayer = diplomaticProposal.target === snap.currentFaction
-      if (!toPlayer || !playerDiplomacyProposed) {
-        diplomacyBus.startAiDiplomacy(
-          faction,
-          diplomaticProposal.target,
-          diplomaticProposal.intent,
-          diplomaticProposal.message,
-          diplomaticProposal.conditions,
-        )
-        if (toPlayer) playerDiplomacyProposed = true
+    if (r.status === 'fulfilled') {
+      const { orders, telegram, diplomaticProposal } = r.value
+      for (const order of orders)
+        entries.push({ order, context: { authority: 'faction', actor: faction, presentation } })
+      // 电报：软上限每回合 2 封
+      if (telegram && telegramCount < MAX_TELEGRAMS_PER_TURN) {
+        store.pushTelegram({
+          gameDate: snap.currentDate,
+          from: faction,
+          to: 'PLAYER',
+          content: telegram,
+          channel: 'direct',
+          turn: store.turnCount,
+          leaderName: OWNER_DETAILS[faction]?.leader,
+        })
+        telegramCount++
+      }
+      // 外交提案（对玩家每回合至多一份）
+      if (diplomaticProposal && diplomaticProposal.target) {
+        const toPlayer = diplomaticProposal.target === snap.currentFaction
+        if (!toPlayer || !playerDiplomacyProposed) {
+          diplomacyBus.startAiDiplomacy(
+            faction,
+            diplomaticProposal.target,
+            diplomaticProposal.intent,
+            diplomaticProposal.message,
+            diplomaticProposal.conditions,
+          )
+          if (toPlayer) playerDiplomacyProposed = true
+        }
       }
     }
+    // ── 模型失败 → 规则兜底（有意收窄 docs/ai-fallback-and-load-boundary.md 的「不新增规则型敌方 AI」）──
+    // 仅限请求失败 / 超时 / 回复不可解析 / 结果缺失；合法空计划、部分指令被预检拒绝、玩家停止等待均不介入。
+    const pending = factionStatus.get(faction)
+    if (!pending || !LLM_FAILURE_RULE_FALLBACK || !needsRuleFallback(pending.outcome)) return
+    const fallbackOrders = fallbackOrdersFor(faction, fallbackBudget)
+    pending.fallback = fallbackOrders.length
+    if (fallbackOrders.length) pending.fallbackLabels = fallbackOrders.map((order) => describeOrder(order))
+    for (const order of fallbackOrders)
+      entries.push({ order, context: { authority: 'faction', actor: faction, presentation, ...RULE_FALLBACK_TAG } })
   })
 
   for (const r of batchResults) {
@@ -880,10 +1109,41 @@ async function collectWorldDecisions(session: TurnSession): Promise<QueuedOrder[
       entries.push({ order, context: { authority: 'faction', actor, presentation } })
     }
   }
+  // ── 世界批量失败 → 这批小国改由规则池补齐（沿用 decideRuleMinorFactions 自带的战斗/指令预算）──
+  if (pendingBatch && LLM_FAILURE_RULE_FALLBACK && needsRuleFallback(pendingBatch.outcome)) {
+    const fallbackOrders: GameOrder[] = []
+    for (const d of decideRuleMinorFactions(llmMinor)) {
+      if (fallbackBudget.orders <= 0) break
+      if (!takeFallbackOrder(d.order, d.faction, fallbackBudget)) continue
+      fallbackOrders.push(d.order)
+      entries.push({ order: d.order,
+        context: { authority: 'faction', actor: d.faction, presentation, ...RULE_FALLBACK_TAG } })
+    }
+    pendingBatch.fallback = fallbackOrders.length
+    if (fallbackOrders.length) pendingBatch.fallbackLabels = fallbackOrders.map((order) => describeOrder(order))
+  }
+
   // 规则 AI 指令（确定性、零 LLM；数量已受 RULE_AI_MAX_ORDERS_PER_TURN 收敛）。
   // 必须带 context.actor：checkLiveOrder 按 actor 校验「只能指挥己方城市」，缺失会错记到玩家头上。
   for (const d of ruleDecisions) {
     entries.push({ order: d.order, context: { authority: 'faction', actor: d.faction, presentation } })
+  }
+
+  // aiStatus 落账（兜底判定后统一写入）：「X 家模型失败，规则兜底执行 N 条」。仍算降级。
+  for (const s of statusLedger) {
+    store.applyEvent({ type: 'aiStatus', phase: s.phase, factions: s.factions, status: s.outcome.status,
+      ...(s.outcome.reason ? { reason: s.outcome.reason } : {}),
+      ...(s.fallback === undefined ? {} : { fallback: s.fallback }),
+      ...(s.fallbackLabels?.length ? { fallbackLabels: s.fallbackLabels } : {}) })
+  }
+  // 进度横幅：让玩家看得到「本回合有兜底」，而不只是失败任务行
+  const fallbackTotal = statusLedger.reduce((n, s) => n + (s.fallback ?? 0), 0)
+  if (fallbackTotal > 0) {
+    const fallbackFactions = [...new Set(statusLedger.filter((s) => s.fallback !== undefined)
+      .flatMap((s) => s.factions))]
+    addTask('fallback:rule', `规则兜底 ${fallbackTotal} 条`, 'faction', fallbackFactions, 1)
+    finishTask(session, 'fallback:rule', { status: 'ok' })
+    progressText(`模型失败，已按规则兜底 ${fallbackTotal} 条指令`)
   }
 
   return entries

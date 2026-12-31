@@ -38,3 +38,15 @@
 原始问题与此前真实样本见 [分支清理与真实试玩复评](branch-cleanup-and-live-play-review.md)。这份报告区分固定故障注入、离线回归和另行补测的真实模型调用，不将它们混算。
 
 本轮状态、回执和上下文检查的脱敏证据见 [浏览器验收记录](fixtures/ai-fallback-load-browser.json)，不含凭据、代理地址、完整世界提示词或模型推理正文。测试浏览器与临时真实模型转发服务已关闭，静态预览不附带这一临时模型服务。
+
+## 2027-01-01 修订：失败时的规则兜底
+
+原“不新增规则型敌方 AI”的约束在本轮**有意收窄**，不再是“任何情况下都不兜底”：
+
+- **新的边界**：仅在**模型请求失败 / 超时 / 回复不可解析 / 结果缺失**时，用本地规则补发少量指令；模型正常返回时完全不介入。
+- **默认开启、可关**：`apps/web/src/data/gameConfig.ts` 的 `LLM_FAILURE_RULE_FALLBACK = true`；设为 `false` 即回到旧行为（失败势力本轮不补发指令）。
+- **不介入的情形**：合法空计划、部分指令被预检拒绝、玩家主动“停止等待”（`needsRuleFallback` 只认 `request`/`format`/`timeout`/`missing`）。兜底指令仍经 `checkLiveOrder` 预检，每势力 ≤2 条、battle ≤1、全回合合计 ≤ `RULE_AI_MAX_ORDERS_PER_TURN`（3）。
+- **仍然算降级**：`aiStatus` 新增 `fallback` / `fallbackLabels`，进度横幅显示“模型失败，本地规则补发 N 条”，回合摘要在有兜底时不再断言“敌方主动不行动”。
+- **修订理由**：`docs/gameplay-review.md` 的 **P0-1**——敌方行动完全依赖远程模型，没有规则底座；同页记录的旧压力测试是 **24 次真实请求中 11 次 HTTP 502**（其余 12 次 200、1 次 401，成功调用中位耗时约 78.9 秒【旧文档】）。断网或限流时敌方完全停手，对抗质量系于网络。本轮用“失败兜底、默认开、可关”的最小改动缩小缺口，没有把规则 AI 提升为默认决策者，也不回滚已结算行动。
+- **测试与实现**：`apps/web/src/composables/useAgentKernel.ts`（`needsRuleFallback` / `fallbackOrdersFor` / `takeFallbackOrder`）；新增 `src/__tests__/ruleFallback.spec.ts`（10 个用例声明，`it.each` 展开后 vitest 实际执行 **11** 例）与 `src/__tests__/ruleFallbackOff.spec.ts`（**1** 例，开关为 false 时不介入）。本轮完整记录见 [2027-01-01 迭代记录](iteration-2027-01-01.md)。
+- **仍未验证**：兜底对长局 AI 行为与势力强度的影响需在真实／模拟长局中观察；本轮未重做真实模型故障注入对局。

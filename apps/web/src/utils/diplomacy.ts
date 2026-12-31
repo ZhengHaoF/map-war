@@ -11,6 +11,7 @@
  */
 
 import type { Owner } from '@/data/owners'
+import { TRUCE_DAYS } from '@/data/gameConfig'
 
 /** 外交关系三态 */
 export type RelationStatus = 'war' | 'peace' | 'alliance'
@@ -61,6 +62,66 @@ export function isInTruce(
   if (!rel.truceUntil) return false
   if (!currentDate) return true
   return currentDate < rel.truceUntil
+}
+
+/**
+ * 停战冷却截止日 = 签署日 + TRUCE_DAYS（ISO yyyy-mm-dd）。
+ * 非法日期（非 ISO 格式 / 不存在的日子）返回空串，不抛错。
+ */
+export function truceUntilFrom(currentDate: string): string {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(currentDate)) return ''
+  const start = Date.parse(`${currentDate}T00:00:00Z`)
+  if (!Number.isFinite(start)) return ''
+  // 回写校验：「1931-02-30」这类日期 Date.parse 会顺延，必须丢弃而非悄悄改成 3 月 2 日
+  if (new Date(start).toISOString().slice(0, 10) !== currentDate) return ''
+  return new Date(start + TRUCE_DAYS * 86_400_000).toISOString().slice(0, 10)
+}
+
+/** 战场议和（城下之盟）产出的世界事件；与 stores/game 的 GameEvent 结构兼容，纯函数层不反向依赖 store */
+export type FieldPeaceEvent =
+  | { type: 'treasuryChange'; faction: Owner; delta: number; reason: string }
+  | {
+      type: 'relationChange'
+      a: Owner
+      b: Owner
+      status: RelationStatus
+      truceUntil?: string
+      note?: string
+    }
+
+export interface FieldPeacePlan {
+  /** 按序落地的事件（赔款双向转移 + 城下之盟关系），应由调用方在单个事务里提交 */
+  events: FieldPeaceEvent[]
+  /** 停战截止日（ISO；日期非法时为空串） */
+  truceUntil: string
+}
+
+/**
+ * 战场「议和」核心逻辑：赔款双向转移 + war→peace（带停战期）。
+ * 纯函数，只描述事件；调用方负责事务提交——任一事件被拒则整批作废，关系维持 war。
+ */
+export function planFieldPeace(
+  player: Owner,
+  foe: Owner,
+  indemnity: number,
+  currentDate: string,
+): FieldPeacePlan {
+  const events: FieldPeaceEvent[] = []
+  const amount = Number.isFinite(indemnity) ? indemnity : 0
+  if (amount !== 0) {
+    events.push({ type: 'treasuryChange', faction: player, delta: -amount, reason: '议和赔款' })
+    events.push({ type: 'treasuryChange', faction: foe, delta: amount, reason: '议和受款' })
+  }
+  const truceUntil = truceUntilFrom(currentDate)
+  events.push({
+    type: 'relationChange',
+    a: player,
+    b: foe,
+    status: 'peace',
+    ...(truceUntil ? { truceUntil } : {}),
+    note: '城下之盟',
+  })
+  return { events, truceUntil }
 }
 
 // ─── 三段式协商（Phase2）───

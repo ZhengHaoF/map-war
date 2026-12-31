@@ -18,6 +18,7 @@ import { buildCampaignContext } from './campaignPreview'
 import { occupationRemaining, OCCUPATION_YIELD_LABEL } from './supply'
 import { buildStrategyContext } from './strategyContext'
 import { buildInitiativeContext } from './factionInitiative'
+import { evaluateFactionGoals } from './factionGoals'
 import { adjacentOf } from '@/data/cityAdjacency'
 
 import {
@@ -68,6 +69,30 @@ function formatCityCompact(
 }
 
 /**
+ * 压缩为一行「中期目标」上下文（供势力 AI 看见自己的期限与未达成步骤）。
+ * 无目标定义（NEUTRAL / 空城市表）返回 null。
+ */
+export function formatFactionGoalLine(faction: Owner): string | null {
+  const store = useGameStore()
+  const evaluation = evaluateFactionGoals(
+    faction,
+    store.cities,
+    store.turnCount,
+    store.getTreasury(faction),
+    store.goalResolutions,
+  )
+  if (!evaluation) return null
+  const { def, completedCount, totalSteps, remainingTurns, expired, resolved, resolution } = evaluation
+  const unmet = evaluation.steps.filter((step) => !step.done).map((step) => step.label)
+  const state = resolved
+    ? `（已结算：${resolution?.outcome === 'completed' ? '达成' : '错失'}）`
+    : expired
+      ? `（已过期 ${Math.max(0, -remainingTurns)} 回合）`
+      : ''
+  return `中期目标：${def.title} 进度 ${completedCount}/${totalSteps}，剩余 ${remainingTurns} 回合${state}，未达成步骤：${unmet.length ? unmet.join('、') : '无'}`
+}
+
+/**
  * 势力决策上下文（给 faction AI 的 user message）
  *
  * 内容：
@@ -89,6 +114,8 @@ export function buildFactionContext(faction: Owner): string {
   lines.push(
     `银库 ${snap.factionTreasury[faction] ?? 0} 万银，粮仓 ${snap.factionGranary[faction] ?? 0} 万石（征兵/建设/筑防/整军均需耗银，征兵另耗粮）`,
   )
+  const goalLine = formatFactionGoalLine(faction)
+  if (goalLine) lines.push(goalLine)
   // 外交关系：只列非常态（war/alliance/停战冷却中），默认和平不占篇幅
   const relTable = snap.relations ?? {}
   const relLines: string[] = []
@@ -191,6 +218,8 @@ export function buildMinorContext(factions: Owner[]): string {
     lines.push(
       `- ${label}：${cityCount} 座城，${troops}k 兵力，银库 ${snap.factionTreasury[f] ?? 0} 万银，粮仓 ${snap.factionGranary[f] ?? 0} 万石`,
     )
+    const goalLine = formatFactionGoalLine(f)
+    if (goalLine) lines.push(`    ${goalLine}`)
     for (const [gb] of factionCities) {
       const full = store.cities[gb]
       if (!full) continue

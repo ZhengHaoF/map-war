@@ -76,6 +76,20 @@
           >
             <div class="goal-bar-fill" :style="{ width: factionGoals.progressPct + '%' }" />
           </div>
+          <div class="goal-meta">
+            <span
+              class="goal-deadline"
+              :class="{ warn: goalDeadlineWarn, 'goal-deadline--expired': goalStatus === 'expired' }"
+              >{{ goalDeadlineText }}</span
+            >
+            <span
+              v-if="goalStatus !== 'active'"
+              class="goal-badge"
+              :class="{ 'goal-badge--expired': goalStatus === 'expired' }"
+              >{{ goalStatus === 'completed' ? '已达成' : '已过期' }}</span
+            >
+          </div>
+          <div class="goal-terms">{{ goalTermsText }}</div>
           <ul class="goal-steps">
             <li v-for="step in factionGoals.steps" :key="step.id" :class="{ done: step.done }">
               <span class="goal-mark">{{ step.done ? '✓' : '○' }}</span>
@@ -225,7 +239,7 @@
               <span class="diplo-name">{{ d.label }}</span>
               <span class="diplo-troops">{{ d.troops }}k</span>
               <span class="diplo-status" :class="`diplo-status--${d.status}`">{{ statusText(d) }}</span>
-              <span v-if="d.status === 'peace' && d.truceUntil" class="diplo-truce">停战至 {{ d.truceUntil }}</span>
+              <span v-if="d.status === 'peace' && truceActive(d)" class="diplo-truce">停战至 {{ d.truceUntil }}</span>
             </li>
           </ul>
           <div v-else class="empty">未择势</div>
@@ -249,6 +263,7 @@ import { round1 } from '@/utils/format'
 import { battleTrend, battleForceShare } from '@/utils/battleTrend'
 import { assessActiveBattle } from '@/utils/tacticalAssessment'
 import { evaluateFactionGoals } from '@/utils/factionGoals'
+import { factionGoalId, goalPenaltyOf, goalResolutionKey, goalRewardOf } from '@/data/factionGoals'
 import type { BattleInfo, CityState } from '@/stores/game'
 import type { Component } from 'vue'
 import GameModal from '@/components/ui/GameModal.vue'
@@ -302,9 +317,49 @@ const factionGoals = computed(() =>
         gameStore.cities,
         gameStore.turnCount,
         gameStore.getTreasury(faction.value),
+        gameStore.goalResolutions,
       )
     : null,
 )
+
+/**
+ * 中期目标结算状态：优先取 store.goalResolutions（由 goalResolved 事件重放重建），
+ * 无结算记录时回退当前评估（同一回合刚达成、事件尚未重放的情形）。
+ */
+const goalStatus = computed<'completed' | 'expired' | 'active'>(() => {
+  const current = faction.value
+  if (!factionGoals.value || !current) return 'active'
+  const record = gameStore.goalResolutions[goalResolutionKey(current, factionGoalId(current))]
+  if (record) return record.outcome
+  if (factionGoals.value.completed) return 'completed'
+  return factionGoals.value.expired ? 'expired' : 'active'
+})
+
+/** 期限行：进行中显示剩余回合，达成只报期限，过期只报已过期（不显示剩余） */
+const goalDeadlineText = computed(() => {
+  const goal = factionGoals.value
+  if (!goal) return ''
+  if (goalStatus.value === 'expired') return `已过期（第 ${goal.deadlineTurn} 回合）`
+  if (goalStatus.value === 'completed') return `期限：第 ${goal.deadlineTurn} 回合`
+  return `期限：第 ${goal.deadlineTurn} 回合（剩余 ${Math.max(0, goal.remainingTurns)} 回合）`
+})
+
+/** 剩余 ≤3 回合时用警示色（进行中才有意义） */
+const goalDeadlineWarn = computed(
+  () => goalStatus.value === 'active' && (factionGoals.value?.remainingTurns ?? 99) <= 3,
+)
+
+/** 奖惩行：数值一律取自目标定义（势力可覆盖，不写死） */
+const goalTermsText = computed(() => {
+  const def = factionGoals.value?.def
+  if (!def) return ''
+  const reward = goalRewardOf(def)
+  const penalty = goalPenaltyOf(def)
+  return (
+    `达成：银 +${reward.treasury} 万、首都士气 +${reward.morale}；` +
+    `过期：银 -${penalty.treasury} 万、士气 -${penalty.morale}`
+  )
+})
 
 /**
  * 战线静态多轮推演徽章：取最早的一个崩溃/耗尽时间点，僵持时标注推演上限。
@@ -362,11 +417,16 @@ function factionDot(f: Owner): string {
   return c != null ? '#' + c.toString(16).padStart(6, '0') : '#888888'
 }
 
+/** 停战冷却期是否仍在生效（仅在期内显示「停战至 …」） */
+function truceActive(d: { truceUntil?: string }): boolean {
+  return !!d.truceUntil && gameStore.currentDate < d.truceUntil
+}
+
 /** 关系状态 → 徽章文案 */
 function statusText(d: { status: string; truceUntil?: string }): string {
   if (d.status === 'war') return '交战'
   if (d.status === 'alliance') return '同盟'
-  return d.truceUntil ? '停战' : '和平'
+  return truceActive(d) ? '停战' : '和平'
 }
 
 function focusCity(gb: string): void {
@@ -792,6 +852,52 @@ function deltaCls(v: number): string {
   height: 100%;
   background: linear-gradient(to right, var(--cinnabar-soft, #c96a4e), var(--cinnabar));
   transition: width 0.4s ease;
+}
+.goal-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 4px;
+}
+.goal-deadline {
+  font-size: 11px;
+  color: var(--ink-soft);
+  letter-spacing: 0.5px;
+  font-variant-numeric: tabular-nums;
+}
+.goal-deadline.warn {
+  color: var(--cinnabar);
+  font-weight: 600;
+}
+.goal-deadline--expired {
+  color: var(--danger-ink);
+  font-weight: 600;
+}
+.goal-badge {
+  margin-left: auto;
+  flex-shrink: 0;
+  font-family: var(--font-xing);
+  font-size: 10px;
+  letter-spacing: 1px;
+  padding: 1px 6px;
+  border-radius: var(--radius-sm);
+  border: 1px solid rgba(176, 74, 58, 0.5);
+  background: var(--cinnabar);
+  color: var(--cinnabar-ink, #fbeee6);
+  box-shadow: 0 0 0 2px var(--paper-faint), 0 0 0 3px rgba(176, 74, 58, 0.28);
+}
+.goal-badge--expired {
+  background: transparent;
+  border-color: rgba(138, 40, 40, 0.55);
+  color: var(--danger-ink);
+  box-shadow: none;
+}
+.goal-terms {
+  font-size: 11px;
+  line-height: 1.6;
+  color: var(--ink-muted);
+  letter-spacing: 0.2px;
+  margin-bottom: 8px;
 }
 .goal-steps {
   list-style: none;

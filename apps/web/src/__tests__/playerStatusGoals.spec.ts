@@ -3,10 +3,20 @@ import { describe, expect, it } from 'vitest'
 import PlayerStatusPanel from '@/components/PlayerStatusPanel.vue'
 import { useGameStore } from '@/stores/game'
 import { Owner } from '@/data/owners'
+import {
+  factionGoalId,
+  getFactionGoalDef,
+  goalDeadlineOf,
+  goalPenaltyOf,
+  goalRewardOf,
+} from '@/data/factionGoals'
 
 const CHENGDU = '156510100'
 const CHONGQING = '156500000'
 const NANJING = '156320100'
+/** SHX：坐镇太原 + 晋阳实业（总工业 180）+ 争冀陕门户 */
+const TAIYUAN = '156140100'
+const SHIJIAZHUANG = '156130100'
 
 const stubs = {
   GameModal: { template: '<div><slot /></div>' },
@@ -36,6 +46,34 @@ function setupFaction(faction: Owner) {
   store.initWorld()
   store.selectFaction(faction)
   return store
+}
+
+
+function goalDeadline(faction: Owner): number {
+  return goalDeadlineOf(getFactionGoalDef(faction)!)
+}
+
+function goalTermsText(faction: Owner): string {
+  const def = getFactionGoalDef(faction)!
+  const reward = goalRewardOf(def)
+  const penalty = goalPenaltyOf(def)
+  return (
+    `达成：银 +${reward.treasury} 万、首都士气 +${reward.morale}；` +
+    `过期：银 -${penalty.treasury} 万、士气 -${penalty.morale}`
+  )
+}
+
+/** 写一条 goalResolved 结算记录（真实走 applyEvent，与 kernel 落库同路） */
+function resolveGoal(faction: Owner, outcome: 'completed' | 'expired'): void {
+  const store = useGameStore()
+  store.applyEvent({
+    type: 'goalResolved',
+    faction,
+    goalId: factionGoalId(faction),
+    outcome,
+    turn: store.turnCount,
+    date: store.currentDate,
+  })
 }
 
 describe('PlayerStatusPanel 战略目标', () => {
@@ -125,6 +163,90 @@ describe('PlayerStatusPanel 战略目标', () => {
     expect(wrapper.find('.psp-goals').exists()).toBe(false)
     expect(wrapper.text()).not.toContain('天府之国')
     expect(wrapper.text()).toContain('领土总览')
+    wrapper.unmount()
+  })
+
+  it('进行中：显示期限剩余回合与奖惩行，剩余 >3 时不加警示 class', () => {
+    const store = setupFaction(Owner.SCC)
+    neutraliseAll()
+    giveCity(CHENGDU, Owner.SCC)
+    const deadline = goalDeadline(Owner.SCC)
+    const remaining = deadline - store.turnCount
+
+    const wrapper = mountPanel()
+    const deadlineEl = wrapper.get('.goal-deadline')
+    expect(deadlineEl.text()).toBe(`期限：第 ${deadline} 回合（剩余 ${remaining} 回合）`)
+    expect(deadlineEl.classes()).not.toContain('warn')
+    expect(deadlineEl.classes()).not.toContain('goal-deadline--expired')
+    expect(wrapper.get('.goal-terms').text()).toBe(goalTermsText(Owner.SCC))
+    expect(wrapper.find('.goal-badge').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('剩余 ≤3 回合：期限元素带 warn 警示 class', () => {
+    const store = setupFaction(Owner.SCC)
+    neutraliseAll()
+    giveCity(CHENGDU, Owner.SCC)
+    const deadline = goalDeadline(Owner.SCC)
+    store.turnCount = deadline - 3
+
+    const wrapper = mountPanel()
+    const deadlineEl = wrapper.get('.goal-deadline')
+    expect(deadlineEl.text()).toBe(`期限：第 ${deadline} 回合（剩余 3 回合）`)
+    expect(deadlineEl.classes()).toContain('warn')
+    wrapper.unmount()
+  })
+
+  it('已达成（结算记录）：显示已达成徽记，不出现剩余字样', () => {
+    setupFaction(Owner.SCC)
+    neutraliseAll()
+    giveCity(CHENGDU, Owner.SCC)
+    resolveGoal(Owner.SCC, 'completed')
+    const deadline = goalDeadline(Owner.SCC)
+
+    const wrapper = mountPanel()
+    const meta = wrapper.get('.goal-meta')
+    expect(meta.get('.goal-deadline').text()).toBe(`期限：第 ${deadline} 回合`)
+    expect(meta.get('.goal-deadline').classes()).not.toContain('warn')
+    expect(meta.text()).not.toContain('剩余')
+    const badge = meta.get('.goal-badge')
+    expect(badge.text()).toBe('已达成')
+    expect(badge.classes()).not.toContain('goal-badge--expired')
+    wrapper.unmount()
+  })
+
+  it('已达成（评估回退）：无结算记录但条件满足时同样显示已达成', () => {
+    const store = setupFaction(Owner.SHX)
+    neutraliseAll()
+    giveCity(TAIYUAN, Owner.SHX)
+    giveCity(SHIJIAZHUANG, Owner.SHX)
+    store.cities[TAIYUAN]!.industry = 180
+    const deadline = goalDeadline(Owner.SHX)
+
+    const wrapper = mountPanel()
+    const meta = wrapper.get('.goal-meta')
+    expect(meta.get('.goal-deadline').text()).toBe(`期限：第 ${deadline} 回合`)
+    expect(meta.text()).not.toContain('剩余')
+    expect(meta.get('.goal-badge').text()).toBe('已达成')
+    wrapper.unmount()
+  })
+
+  it('已过期：显示已过期（第 N 回合）并带过期 class', () => {
+    setupFaction(Owner.SCC)
+    neutraliseAll()
+    giveCity(CHENGDU, Owner.SCC)
+    resolveGoal(Owner.SCC, 'expired')
+    const deadline = goalDeadline(Owner.SCC)
+
+    const wrapper = mountPanel()
+    const meta = wrapper.get('.goal-meta')
+    const deadlineEl = meta.get('.goal-deadline')
+    expect(deadlineEl.text()).toBe(`已过期（第 ${deadline} 回合）`)
+    expect(deadlineEl.classes()).toContain('goal-deadline--expired')
+    expect(meta.text()).not.toContain('剩余')
+    const badge = meta.get('.goal-badge')
+    expect(badge.text()).toBe('已过期')
+    expect(badge.classes()).toContain('goal-badge--expired')
     wrapper.unmount()
   })
 })

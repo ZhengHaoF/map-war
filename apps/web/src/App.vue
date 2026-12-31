@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed } from 'vue'
 import { useGameStore } from '@/stores/game'
 import { useSaveGame } from '@/composables/useSaveGame'
 import GameModal from '@/components/ui/GameModal.vue'
@@ -9,21 +9,21 @@ import ToastStack from '@/components/ui/ToastStack.vue'
 import GameOverModal from '@/components/GameOverModal.vue'
 
 const gameStore = useGameStore()
-const { loadGame } = useSaveGame()
+const { loadGame, onboardingStage } = useSaveGame()
 
 // 进入页面时是否已有存档（listSaves 读 localStorage，非响应式；用于开局路由 + 返回链接）
 const hasSaves = computed(() => Object.keys(gameStore.listSaves()).length > 0)
-// 用户在选择器点了"另起新局"，把舞台让给择势面板
-const dismissed = ref(false)
+// 舞台状态与游戏内「读取 → 另起新局」共用（useSaveGame.onboardingStage），
+// 否则重开后会把玩家丢回存档选择器而不是择势面板。
 
 const inGame = computed(() => gameStore.currentFaction !== null)
 
 // 三态互斥；replay 期间都不弹，避免读档瞬间多个 body Teleport 挂载竞态
 const showSelector = computed(
-  () => !gameStore.isReplaying && !inGame.value && hasSaves.value && !dismissed.value,
+  () => !gameStore.isReplaying && !inGame.value && hasSaves.value && !onboardingStage.value,
 )
 const showOnboarding = computed(
-  () => !gameStore.isReplaying && !inGame.value && (!hasSaves.value || dismissed.value),
+  () => !gameStore.isReplaying && !inGame.value && (!hasSaves.value || onboardingStage.value),
 )
 
 function onLoad(slot: string): void {
@@ -33,11 +33,11 @@ function onLoad(slot: string): void {
 }
 
 function onNewGame(): void {
-  dismissed.value = true
+  onboardingStage.value = true
 }
 
 function onBackToSelector(): void {
-  dismissed.value = false
+  onboardingStage.value = false
 }
 </script>
 
@@ -55,7 +55,7 @@ function onBackToSelector(): void {
     variant="parchment"
     @close="() => {}"
   >
-    <OnboardingView :show-back="hasSaves && dismissed" @back="onBackToSelector" />
+    <OnboardingView :show-back="hasSaves && onboardingStage" @back="onBackToSelector" />
   </GameModal>
 
   <!-- 轻量提示层：Teleport 到 body，独立渲染，不受地图演出/模态遮挡影响 -->

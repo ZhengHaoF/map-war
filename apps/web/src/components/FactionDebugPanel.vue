@@ -42,7 +42,7 @@
           </div>
           <div class="fdp-head-right">
             <GameButton
-              v-if="selectedFaction !== store.currentFaction && isAlive(selectedFaction)"
+              v-if="isDev && selectedFaction !== store.currentFaction && isAlive(selectedFaction)"
               parchment
               active
               @click="switchPlayer(selectedFaction)"
@@ -168,6 +168,9 @@ import { readRelation } from '@/utils/diplomacy'
 defineProps<{ visible: boolean }>()
 defineEmits<{ close: [] }>()
 
+/** 开发构建标志：与 LeafletMap 的调试按钮同一判据，正式环境不渲染「切换玩家操控」。 */
+const isDev = import.meta.env.DEV
+
 const store = useGameStore()
 const showCities = ref(false)
 
@@ -212,6 +215,8 @@ function relationText(st: string): string {
 }
 
 function switchPlayer(f: Owner) {
+  // 双保险：即使有人去掉模板上的门控，正式包也不会真的改写玩家势力
+  if (!isDev) return
   store.currentFaction = f
 }
 

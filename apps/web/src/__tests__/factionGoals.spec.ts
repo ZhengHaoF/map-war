@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 import { useGameStore, type CityState } from '@/stores/game'
 import { Owner } from '@/data/owners'
-import { FACTION_GOALS } from '@/data/factionGoals'
+import { FACTION_GOALS, factionGoalId, goalResolutionKey } from '@/data/factionGoals'
 import { evaluateFactionGoals, type FactionGoalEvaluation } from '@/utils/factionGoals'
 
 const PLAYABLE_FACTIONS: Owner[] = [
@@ -71,6 +71,24 @@ describe('FACTION_GOALS catalog', () => {
     )
     expect(ids).toHaveLength(36)
     expect(new Set(ids).size).toBe(ids.length)
+  })
+
+  it('gives every faction a deadline and default reward/penalty (small factions get longer deadlines)', () => {
+    for (const faction of PLAYABLE_FACTIONS) {
+      const def = FACTION_GOALS[faction]!
+      expect(Number.isInteger(def.deadlineTurn)).toBe(true)
+      expect(def.deadlineTurn!).toBeGreaterThanOrEqual(18)
+      expect(def.deadlineTurn!).toBeLessThanOrEqual(26)
+      expect(def.reward?.treasury).toBeGreaterThan(0)
+      expect(def.reward?.morale).toBeGreaterThan(0)
+      expect(def.penalty?.treasury).toBeGreaterThan(0)
+      expect(def.penalty?.morale).toBeGreaterThan(0)
+    }
+    // 国府 20；小势力期限更长（赣南苏区 / 川军 / 马家军 / 新疆 / 西藏 / 滇系 / 黔系）
+    expect(FACTION_GOALS[Owner.KMT]!.deadlineTurn).toBe(20)
+    for (const faction of [Owner.CCP, Owner.SCC, Owner.MA, Owner.XJ, Owner.TIB, Owner.YUN, Owner.GUI]) {
+      expect(FACTION_GOALS[faction]!.deadlineTurn!).toBeGreaterThan(FACTION_GOALS[Owner.KMT]!.deadlineTurn!)
+    }
   })
 
   it('gives every step the typed params its kind requires', () => {
@@ -247,6 +265,66 @@ describe('evaluateFactionGoals', () => {
     expect(stepById(after, 'scc-supplied-cities').done).toBe(true)
     expect(stepById(after, 'scc-hold-chongqing').done).toBe(true)
     expect(stepById(after, 'scc-supplied-cities').progressText).toContain('补给通畅')
+  })
+
+  const TIB_CAPITAL = '156540100'
+  const tibDeadline = FACTION_GOALS[Owner.TIB]!.deadlineTurn!
+
+  function tibCapitalOnly(): Record<string, CityState> {
+    const store = useGameStore()
+    const cities = cloneCities(store.cities)
+    neutraliseAll(cities)
+    assign(cities, TIB_CAPITAL, { owner: Owner.TIB, cityLevel: 5, morale: 70, troops: 5, fieldForce: 0 })
+    return cities
+  }
+
+  function completedTibCities(): Record<string, CityState> {
+    const cities = tibCapitalOnly()
+    const extra = ['156540200', '156540300', '156540400', '156540500', '156540600', '156542500', '156510100', '156500000']
+    for (const gb of extra) {
+      assign(cities, gb, { owner: Owner.TIB, cityLevel: 2, morale: 70, troops: 5, fieldForce: 0 })
+    }
+    return cities
+  }
+
+  it('reports deadlineTurn / remainingTurns / expired for pending, due and completed goals', () => {
+    // 未到期：期限 24，回合 0 → 剩余 24，未过期
+    const pending = evaluateFactionGoals(Owner.TIB, tibCapitalOnly(), 0)!
+    expect(pending.deadlineTurn).toBe(tibDeadline)
+    expect(pending.remainingTurns).toBe(tibDeadline)
+    expect(pending.completed).toBe(false)
+    expect(pending.expired).toBe(false)
+
+    // 期限当回合：剩余 0，仍未过期（当前回合 > deadline 才过期）
+    const due = evaluateFactionGoals(Owner.TIB, tibCapitalOnly(), tibDeadline)!
+    expect(due.remainingTurns).toBe(0)
+    expect(due.expired).toBe(false)
+
+    // 超期一回合：剩余 -1，过期
+    const expired = evaluateFactionGoals(Owner.TIB, tibCapitalOnly(), tibDeadline + 1)!
+    expect(expired.remainingTurns).toBe(-1)
+    expect(expired.expired).toBe(true)
+    expect(expired.completed).toBe(false)
+
+    // 已完成：即使已过期限也不算过期
+    const completed = evaluateFactionGoals(Owner.TIB, completedTibCities(), tibDeadline + 1)!
+    expect(completed.completed).toBe(true)
+    expect(completed.expired).toBe(false)
+    expect(completed.remainingTurns).toBe(-1)
+  })
+
+  it('marks resolved only when the resolutions record contains this faction goal', () => {
+    const cities = completedTibCities()
+    const key = goalResolutionKey(Owner.TIB, factionGoalId(Owner.TIB))
+    const unresolved = evaluateFactionGoals(Owner.TIB, cities, 0)!
+    expect(unresolved.resolved).toBe(false)
+    expect(unresolved.resolution).toBeUndefined()
+
+    const resolved = evaluateFactionGoals(Owner.TIB, cities, 0, undefined, {
+      [key]: { outcome: 'completed', turn: 3, date: '1931-04-22' },
+    })!
+    expect(resolved.resolved).toBe(true)
+    expect(resolved.resolution).toEqual({ outcome: 'completed', turn: 3, date: '1931-04-22' })
   })
 
   it('is read-only: neither the city table nor the store snapshot/eventLog change', () => {

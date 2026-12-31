@@ -1,10 +1,13 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mount } from '@vue/test-utils'
 import { Owner } from '@/data/owners'
 import { useGameStore } from '@/stores/game'
 import { useAgentKernel } from '@/composables/useAgentKernel'
 import { aiStatusText, type AiStatus } from '@/utils/aiStatus'
 import { buildEventHistory } from '@/utils/aiHistory'
+import { summarizeTurn } from '@/utils/turnSummary'
+import { clearLocations, registerLocations } from '@/utils/locationResolver'
+import seedCities from '@/data/chinaCities.seed.json'
 import TurnSummaryModal from '@/components/TurnSummaryModal.vue'
 import { runWorldSettle } from '@/utils/ai/worldAi'
 import { flavorBattles } from '@/utils/ai/battleFlavorAi'
@@ -19,6 +22,8 @@ const mocks = vi.hoisted(() => ({
   invoke: vi.fn<() => Promise<object>>(), toast: vi.fn<(value: unknown) => void>(),
   submit: vi.fn<(orders: GameOrder[], context: object) => void>(),
   advance: vi.fn<() => Promise<void>>(),
+  // advance 桩会 splice 掉 mocks.submit.mock.calls，兜底测试另存一份入队记录
+  submitted: [] as { orders: GameOrder[]; context: { fallback?: string; actor?: Owner } }[],
 }))
 vi.mock('@/utils/ai', async () => ({
   ...await vi.importActual('@/utils/aiOrderContract'),
@@ -65,11 +70,14 @@ describe('world turn degradation ledger', () => {
     mocks.faction.mockRejectedValue(new Error('provider details should not be saved'))
     mocks.batch.mockRejectedValue(new Error('401'))
     await useAgentKernel().endPlayerTurn()
-    expect(statuses()).toEqual([
+    // 兜底条数（fallback/fallbackLabels）单独断言：本夹具未注册位置，initiative/规则池拿不到合法指令
+    expect(statuses().map(e => ({ type: e.type, phase: e.phase, factions: e.factions,
+      status: e.status, reason: e.reason }))).toEqual([
       { type: 'aiStatus', phase: 'faction', factions: [Owner.YUN], status: 'failed', reason: 'request' },
       { type: 'aiStatus', phase: 'batch', factions: [Owner.KMT, Owner.NEA], status: 'failed', reason: 'request' },
       { type: 'aiStatus', phase: 'settlement', factions: [], status: 'ok' },
     ])
+    expect(statuses().slice(0, 2).map(e => e.fallback)).toEqual([0, 0])
     const store = useGameStore()
     expect(store.currentDate).toBe('1931-04-08')
     expect(store.turnCount).toBe(1)
@@ -77,7 +85,9 @@ describe('world turn degradation ledger', () => {
     expect(store.eventLog.filter(e => e.type === 'dateAdvance')).toHaveLength(1)
     expect(JSON.stringify(statuses())).not.toContain('provider details')
     expect(mocks.toast).toHaveBeenLastCalledWith(expect.objectContaining({ title: '回合结束（AI 降级）' }))
-    expect(buildEventHistory()).toContain('决策缺失，不代表主动按兵不动')
+    // 降级口径已改：模型失败 → 说明已按规则兜底，不再是「决策缺失，不代表主动按兵不动」
+    expect(buildEventHistory()).toContain('模型失败，已按规则兜底')
+    expect(buildEventHistory()).not.toContain('决策缺失，不代表主动按兵不动')
   })
   it('valid empty decisions remain distinguishable and do not produce a warning', async () => {
     await useAgentKernel().endPlayerTurn()
@@ -136,6 +146,117 @@ describe('world turn degradation ledger', () => {
     expect(useGameStore().eventLog.filter(e => e.type === 'economicTick')).toHaveLength(1)
   })
 })
+/**
+ * W3：模型失败 / 超时 / 格式错误 / 结果缺失时的规则兜底（LLM_FAILURE_RULE_FALLBACK）。
+ * 桩与上文一致（模型与调度器均打桩）；额外注册位置表，让 checkLiveOrder 预检能解析城市。
+ */
+describe('LLM failure rule fallback', () => {
+  const submitCalls = () => mocks.submitted
+  const worldOrders = () => submitCalls().flatMap(({ orders }) => orders)
+    .filter(o => o.order !== 'setCurrentDate')
+  const fallbackCalls = () => submitCalls().filter(({ context }) => context?.fallback === 'rule')
+  const fallbackOrders = () => fallbackCalls().flatMap(({ orders }) => orders)
+  const flush = async () => { for (let i = 0; i < 30; i++) await Promise.resolve() }
+  /** 让滇系处于「本城正被进攻」的守势：势力建议器据此给出征兵/筑防等可执行示例。 */
+  const besiegeYun = (id: string) => {
+    const store = useGameStore()
+    const city = Object.values(store.cities).filter(c => c.owner === Owner.YUN)
+      .sort((a, b) => b.troops - a.troops)[0]!
+    const from = Object.values(store.cities).find(c => c.owner === Owner.KMT)!
+    store.applyEvent({ type: 'battleStart', battleId: id, fromGb: from.gb, targetGb: city.gb,
+      fromName: from.name, toName: city.name, attacker: Owner.KMT, defender: Owner.YUN })
+  }
+  beforeEach(() => {
+    mocks.submitted.length = 0
+    mocks.submit.mockImplementation((orders, context) => {
+      mocks.submitted.push({ orders, context: context as { fallback?: string; actor?: Owner } })
+    })
+    registerLocations(seedCities.map(c => ({
+      type: 'Feature', properties: { gb: c.gb, name: c.name },
+      geometry: { type: 'Point', coordinates: [104, 28] },
+    })) as GeoJSON.Feature[], 'gb')
+  })
+  afterEach(() => { clearLocations() })
+
+  it('a) 请求失败（401 / 抛错）→ 相关势力按 initiative 示例兜底并带标记', async () => {
+    besiegeYun('yun-front')
+    mocks.faction.mockRejectedValue(new Error('401 Unauthorized'))
+    await useAgentKernel().endPlayerTurn()
+
+    const status = statuses().find(e => e.phase === 'faction')!
+    expect(status).toMatchObject({ status: 'failed', reason: 'request', fallback: 2 })
+    expect(aiStatusText(status)).toContain('模型失败，已按规则兜底执行 2 条指令')
+    // ≤ 2 条、无 battle，且都带 fallback: 'rule' 标记与正确 actor
+    const fallback = fallbackOrders()
+    expect(fallback).toHaveLength(2)
+    expect(fallback.map(o => o.order).sort()).toEqual(['fortify', 'recruit'])
+    expect(fallbackCalls().every(({ context }) => context.actor === Owner.YUN)).toBe(true)
+  })
+
+  it('a2) 回复不可解析（format）→ 同样兜底', async () => {
+    besiegeYun('yun-front')
+    mocks.faction.mockResolvedValue({ orders: [], errors: [],
+      decisionStatus: { status: 'failed', reason: 'format' } })
+    await useAgentKernel().endPlayerTurn()
+    const status = statuses().find(e => e.phase === 'faction')!
+    expect(status).toMatchObject({ status: 'failed', reason: 'format', fallback: 2 })
+    expect(fallbackOrders()).toHaveLength(2)
+  })
+
+  it('b) 合法空计划 → 不产生任何兜底指令', async () => {
+    besiegeYun('yun-front')
+    mocks.faction.mockResolvedValue({ orders: [], errors: [], parseSucceeded: true })
+    await useAgentKernel().endPlayerTurn()
+    const status = statuses().find(e => e.phase === 'faction')!
+    expect(status).toMatchObject({ status: 'empty' })
+    expect(status.fallback).toBeUndefined()
+    expect(fallbackOrders()).toEqual([])
+    expect(worldOrders()).toEqual([])
+  })
+
+  it('d) 用户停止等待（cancelled）→ 不兜底，仍推进一次日期', async () => {
+    besiegeYun('yun-front')
+    mocks.faction.mockImplementation(() => new Promise(() => {}))
+    const kernel = useAgentKernel()
+    const turn = kernel.endPlayerTurn()
+    await flush()
+    expect(kernel.stopAiWaiting()).toBe(true)
+    await turn
+    const status = statuses().find(e => e.phase === 'faction')!
+    expect(status).toMatchObject({ status: 'failed', reason: 'cancelled' })
+    expect(status.fallback).toBeUndefined()
+    expect(fallbackOrders()).toEqual([])
+    expect(useGameStore().eventLog.filter(e => e.type === 'dateAdvance')).toHaveLength(1)
+  })
+
+  it('e) 世界批量失败 → llmMinor 走 decideRuleMinorFactions 兜底', async () => {
+    mocks.batch.mockRejectedValue(new Error('502'))
+    await useAgentKernel().endPlayerTurn()
+    const status = statuses().find(e => e.phase === 'batch')!
+    expect(status).toMatchObject({ status: 'failed', reason: 'request' })
+    expect(status.fallback).toBeGreaterThan(0)
+    expect(status.fallbackLabels).toHaveLength(status.fallback!)
+    const fallback = fallbackOrders()
+    expect(fallback.length).toBe(status.fallback)
+    expect(fallback.length).toBeLessThanOrEqual(3) // 全局兜底预算 RULE_AI_MAX_ORDERS_PER_TURN
+    expect(fallback.filter(o => o.order === 'battle').length).toBeLessThanOrEqual(1)
+    const actors = fallbackCalls().map(({ context }) => context.actor)
+    expect(actors.every(actor => actor === Owner.KMT || actor === Owner.NEA)).toBe(true)
+  })
+
+  it('摘要把兜底写成「规则兜底」行，而不是「决策缺失」', () => {
+    const store = useGameStore()
+    const status: AiStatus = { type: 'aiStatus', phase: 'faction', factions: [Owner.YUN],
+      status: 'failed', reason: 'request', fallback: 2,
+      fallbackLabels: ['征兵 · 昆明市', '筑防 · 昆明市'] }
+    const summary = summarizeTurn({ events: [status], player: Owner.SCC, cities: store.cities })
+    const rows = summary.groups.flatMap(g => g.rows)
+    expect(rows).toContainEqual({ badge: '规则兜底', important: true,
+      text: '滇系模型失败，已按规则兜底执行 2 条指令（征兵 · 昆明市；筑防 · 昆明市）' })
+    expect(rows.map(r => r.text).join('\n')).not.toContain('决策缺失')
+  })
+})
+
 describe('fallback modules', () => {
   it.each(['request', 'format'] as const)('reports settlement %s failure and deterministic next date', async reason => {
     if (reason === 'request') mocks.call.mockRejectedValue(new Error('offline'))

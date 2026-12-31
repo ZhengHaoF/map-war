@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import { mount } from '@vue/test-utils'
 import LegendPanel from '@/components/ui/LegendPanel.vue'
+import legendSource from '@/components/ui/LegendPanel.vue?raw'
 
 const items = [
   { label: '国民政府', color: '#b04a3a' },
@@ -103,5 +104,29 @@ describe('LegendPanel', () => {
     }
 
     wrapper.unmount()
+  })
+
+  it('marks the expanded panel so styles can lift it above the status bar', async () => {
+    setViewport(1440, 900)
+    const wrapper = mountLegend()
+    const toggle = wrapper.get('.legend-toggle')
+
+    expect(wrapper.get('.legend').classes()).toContain('is-expanded')
+
+    await toggle.trigger('click')
+    expect(wrapper.get('.legend').classes()).not.toContain('is-expanded')
+
+    wrapper.unmount()
+  })
+
+  it('puts the expanded panel above the bottom status bar (bottom 40px + 38px high)', () => {
+    // jsdom 不算真实布局，直接看 SFC 源码上的定位规则：展开态底边 <= 86px，
+    // 即 900-86=814 < 状态栏上沿 822，两块矩形不相交；同时收起态必须仍在 38px。
+    const baseBottom = /(^|\n)\.legend \{[^}]*bottom:\s*(\d+)px/m.exec(legendSource)
+    const expandedBottom = /(^|\n)\.legend\.is-expanded \{[^}]*bottom:\s*(\d+)px/m.exec(legendSource)
+
+    expect(baseBottom?.[2]).toBe('38')
+    expect(expandedBottom).not.toBeNull()
+    expect(Number(expandedBottom?.[2])).toBeGreaterThanOrEqual(86)
   })
 })

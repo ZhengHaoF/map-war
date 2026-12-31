@@ -98,6 +98,7 @@
           </div>
           <div class="input-frame">
             <input
+              ref="nameInputRef"
               v-model.trim="name"
               class="name-input"
               data-testid="onboarding-name"
@@ -177,11 +178,22 @@
     <button class="enter-btn" data-testid="onboarding-enter" :disabled="!canEnter" @click="handleEnter">
       <span class="btn-text">开 战</span>
     </button>
+
+    <!-- 开战条件提示：按钮灰着时说清到底缺哪一步（缺名 / 缺势力 / 齐备） -->
+    <p
+      class="enter-hint"
+      :class="{ ready: canEnter }"
+      data-testid="onboarding-hint"
+      role="status"
+      aria-live="polite"
+    >
+      {{ hint }}
+    </p>
   </div>
 </template>
 
 <script setup lang="ts">
-import { ref, computed } from 'vue'
+import { ref, computed, onMounted, nextTick } from 'vue'
 import { Owner, OWNER_LABELS, OWNER_COLORS, OWNER_DETAILS } from '@/data/owners'
 import { useGameStore } from '@/stores/game'
 import { requestNewGameIntro } from '@/composables/useNewGameIntro'
@@ -214,9 +226,28 @@ const owners = [
 const name = ref('')
 const selectedOwner = ref<Owner | null>(null)
 const nameError = ref('')
+const nameInputRef = ref<HTMLInputElement | null>(null)
 
 const detail = computed(() => (selectedOwner.value ? OWNER_DETAILS[selectedOwner.value] : null))
 const canEnter = computed(() => name.value.trim().length > 0 && selectedOwner.value !== null)
+
+/**
+ * 开战条件提示。之前选了势力却没填名字时没有任何解释（按钮只是置灰），
+ * 现在按“缺什么”分别给出下一步，两者齐备才说可开战。
+ */
+const hint = computed(() => {
+  const named = name.value.trim().length > 0
+  const picked = selectedOwner.value !== null
+  if (named && picked) return '名号与势力俱备，可以开战'
+  if (picked) return '请先在左侧题写将军之名'
+  if (named) return '请在右侧名录中择一势力'
+  return '请在右侧名录中择一势力，再题写将军之名'
+})
+
+// 进入择势即聚焦名字框：名字是第一步必填项，省掉一次多余点击
+onMounted(() => {
+  void nextTick(() => nameInputRef.value?.focus())
+})
 
 function ownerHex(owner: Owner): string {
   return (OWNER_COLORS[owner] ?? 0x888888).toString(16).padStart(6, '0')
@@ -805,5 +836,19 @@ function handleEnter() {
 .btn-text {
   position: relative;
   z-index: 1;
+}
+
+.enter-hint {
+  margin: -8px 0 0;
+  text-align: center;
+  font-size: 12px;
+  letter-spacing: 2px;
+  color: var(--ink-muted);
+  font-family: var(--font-kai);
+  min-height: 1.4em;
+}
+
+.enter-hint.ready {
+  color: var(--cinnabar);
 }
 </style>

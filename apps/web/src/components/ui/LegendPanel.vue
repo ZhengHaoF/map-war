@@ -1,5 +1,5 @@
 <template>
-  <div class="legend">
+  <div class="legend" :class="{ 'is-expanded': expanded }">
     <button
       type="button"
       class="legend-toggle"
@@ -59,6 +59,14 @@ const expanded = ref(window.innerWidth > 900 && window.innerHeight > 820)
   font-family: var(--font-kai);
   letter-spacing: 1px;
   color: var(--ink-mid);
+}
+
+/*
+ * 展开态整体抬到底部常驻状态栏之上：状态栏 bottom 40px、高约 38px（占用 40–78px），
+ * 展开态底边取 90px 留 12px 间隙，两块矩形不再相交；收起态小标签仍停在 38px。
+ */
+.legend.is-expanded {
+  bottom: 90px;
 }
 
 .legend-toggle {
@@ -131,6 +139,11 @@ const expanded = ref(window.innerWidth > 900 && window.innerHeight > 820)
     left: 12px;
     right: auto;
     max-width: calc(100vw - 130px);
+  }
+
+  /* 窄屏状态栏会换行变高，展开态再抬高一点，依旧不与状态栏相交 */
+  .legend.is-expanded {
+    bottom: 118px;
   }
 }
 </style>

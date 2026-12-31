@@ -39,7 +39,7 @@
               type="number"
               :min="kind === 'battle' && (source?.fieldForce ?? 0) > 0 ? 0 : 0.1"
               step="0.1"
-              :max="source?.troops ?? 0"
+              :max="amountMax"
             />
           </label>
         </div>
@@ -203,6 +203,19 @@ const friendlyCities = computed(() =>
     .sort((a, b) => a.name.localeCompare(b.name, 'zh-CN')),
 )
 const source = computed(() => store.cities[sourceGb.value])
+/** 单次新增出兵不得多于该城驻军（滑杆上限）；外出兵力不在此上限内 */
+const amountMax = computed(() => Math.max(0, source.value?.troops ?? 0))
+/**
+ * 出兵量默认「该城全部可出战兵力」：驻军 + 已部署的 fieldForce，再受上限（本城驻军）约束，
+ * 也就是默认把能派的驻军全派出去，加上在外部队就是本城全部兵力。
+ * 旧默认 1k 相对实际守军太小，不动这个输入框直接确认几乎等于送死（实机走查结论）；
+ * 玩家仍可自行调小。
+ */
+function defaultAmount(): number {
+  const city = source.value
+  if (!city) return 0
+  return Math.max(0, Math.min(city.troops + (city.fieldForce ?? 0), amountMax.value))
+}
 const targetCities = computed(() =>
   Object.values(store.cities)
     .filter(
@@ -283,7 +296,7 @@ watch(
       sourceGb.value = friendlyCities.value[0]?.gb ?? ''
     kind.value = props.initialDraft?.kind ?? 'battle'
     targetGb.value = props.initialDraft?.targetGb ?? ''
-    amount.value = Math.min(1, source.value?.troops ?? 0)
+    amount.value = defaultAmount()
     result.value = null
   },
   { immediate: true },
@@ -291,7 +304,7 @@ watch(
 watch([sourceGb, kind], () => {
   targetGb.value = ''
   result.value = null
-  amount.value = Math.min(1, source.value?.troops ?? 0)
+  amount.value = defaultAmount()
 }, { flush: 'sync' })
 watch([targetGb, amount], () => { result.value = null }, { flush: 'sync' })
 async function executePreview() {
